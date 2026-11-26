@@ -1,5 +1,8 @@
 const path = require("path");
-const getCommonWebpackConfig = require("../../../../../env-dev-utils/vue-package/webpack.config.js");
+// 公共 webpack 配置由 Maven 在 generate-resources 阶段从 env-frontend-buildtools 工件
+// 解包到仓内 target/frontend-tools（见根 pom frontend-build profile），单仓克隆即可构建，
+// 不再跨仓引用并排检出的 env-dev-utils 工作区
+const getCommonWebpackConfig = require("../../../../target/frontend-tools/vue-package/webpack.config.js");
 const { VueLoaderPlugin } = require("vue-loader");
 // const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 
@@ -65,7 +68,7 @@ const customConfig = {
         use: [
           {
             loader: path.resolve(
-              "../../../../../env-dev-utils/vue-package/webpack-loaders/",
+              "../../../../target/frontend-tools/vue-package/webpack-loaders/",
               "ecat-tailwind-loader.js"
             ),
             options: {

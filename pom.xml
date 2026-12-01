@@ -155,6 +155,24 @@
           </execution>
         </executions>
       </plugin>
+    <!-- clean 保留 target/node：frontend-maven-plugin 解压的 Node（约 138MB）不随 clean 删除，
+         插件检测到已装即跳过（不到 1 秒），省掉每次 clean 后 12–15 秒的重复解压；手删 target 则重下 -->
+    <plugin>
+      <groupId>org.apache.maven.plugins</groupId>
+      <artifactId>maven-clean-plugin</artifactId>
+      <version>3.2.0</version>
+      <configuration>
+        <excludeDefaultDirectories>true</excludeDefaultDirectories>
+        <filesets>
+          <fileset>
+            <directory>${project.build.directory}</directory>
+            <excludes>
+              <exclude>node/**</exclude>
+            </excludes>
+          </fileset>
+        </filesets>
+      </configuration>
+    </plugin>
     </plugins>
   </build>
   <profiles>

@@ -8,7 +8,7 @@
     <relativePath />
   </parent>
   <artifactId>integration-env-qc-manager</artifactId>
-  <version>4.0.2</version>
+  <version>4.1.0</version>
   <name>integration-env-qc-manager</name>
   <dependencies>
     <dependency>

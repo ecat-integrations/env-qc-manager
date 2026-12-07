@@ -2,6 +2,8 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
 import com.ecat.core.EcatCore;
 import com.ecat.core.Integration.IntegrationRegistry;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.EnvAirDeviceManagerIntegration;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.api.AirDeviceDataSdk;
 import com.ecat.integration.EnvCalibrationComposerIntegration.AbstractCalibrationFlow;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckStatus;
@@ -13,6 +15,7 @@ import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorType;
 import com.ecat.integration.EnvCalibrationComposerIntegration.MultiZeroCheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PhaseExecutionRecord;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PhaseInfo;
+import com.ecat.integration.EnvCalibrationComposerIntegration.ReadingSourceResolver;
 import com.ecat.integration.EnvQualityControlManagerIntegration.EnvQualityControlManagerIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
@@ -27,6 +30,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.Stop
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.CylinderArchiveSupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ExecutionStatusEnum;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.FlowDefaults;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +42,11 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -53,10 +59,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -86,6 +94,7 @@ class QcmExecutionOrchestratorTest {
     private EnvQualityControlManagerIntegration entry;
     private QcResultFormatter formatter;
     private ResultSnapshotWriter snapshotWriter;
+    private ZeroRecordPairingService pairingService;
     private QcmExecutionOrchestrator orchestrator;
 
     @BeforeEach
@@ -100,6 +109,11 @@ class QcmExecutionOrchestratorTest {
         when(core.getIntegrationRegistry()).thenReturn(registry);
         when(registry.getIntegration("integration-env-calibration-composer")).thenReturn(composer);
         when(registry.getIntegration("integration-env-qc-manager")).thenReturn(entry);
+        // 触发路径先过「分钟数据源预检」（ComposerExecutionBridge.admReadingSourceResolver）：
+        // registry 须能给出 ADM 集成及其数据 SDK，键与生产 QcLiveProcessPayload 同一 coordinate
+        EnvAirDeviceManagerIntegration adm = mock(EnvAirDeviceManagerIntegration.class);
+        when(adm.getAirDeviceDataSdk()).thenReturn(mock(AirDeviceDataSdk.class));
+        when(registry.getIntegration("com.ecat:integration-env-air-device-manager")).thenReturn(adm);
         formatter = mock(QcResultFormatter.class);
         when(formatter.supports(anyString())).thenReturn(true);
         when(formatter.format(any(), any(), any(), anyString(), anyLong()))
@@ -107,7 +121,9 @@ class QcmExecutionOrchestratorTest {
         when(formatter.formatStub(any(), any(), any(), anyString(), anyLong()))
                 .thenReturn("{}");
         snapshotWriter = mock(ResultSnapshotWriter.class);
-        orchestrator = new QcmExecutionOrchestrator(recordService, planMapper, recordMapper, core, snapshotWriter);
+        pairingService = mock(ZeroRecordPairingService.class);
+        orchestrator = new QcmExecutionOrchestrator(recordService, planMapper, recordMapper, core, snapshotWriter,
+                pairingService);
         orchestrator.setFormatters(Collections.singletonList(formatter));
         // 模拟 insertBatch 的 useGeneratedKeys id 回填（生产由 DB 驱动回填）
         when(recordService.insertQcmRecordBatch(any(List.class))).thenAnswer(inv -> {
@@ -125,6 +141,23 @@ class QcmExecutionOrchestratorTest {
                 .instruments(Collections.singletonList("SO2"));
     }
 
+    /** 跨度触发请求直构（计划快照给空对象）：零点漂移解析用例的最小形状。 */
+    private QcExecutionRequest spanReq(String instrument) {
+        return QcExecutionRequest.builder()
+                .qcType("span_check")
+                .instruments(Collections.singletonList(instrument))
+                .planSnapshotJson("{}")
+                .build();
+    }
+
+    private QcExecutionRequest zeroReq(String instrument) {
+        return QcExecutionRequest.builder()
+                .qcType("zero_check")
+                .instruments(Collections.singletonList(instrument))
+                .planSnapshotJson("{}")
+                .build();
+    }
+
     @SuppressWarnings("unchecked")
     private List<QcmRecord> captureInsertedBatch(int expectedSize) {
         ArgumentCaptor<List<QcmRecord>> captor = ArgumentCaptor.forClass((Class) List.class);
@@ -133,13 +166,22 @@ class QcmExecutionOrchestratorTest {
         return captor.getValue();
     }
 
-    private void stubIdleAndRunningFlow() {
+    /** 捕获 formatter.format 入参的任务参数 Map（format 第 2 形参）；用例须已手动完成执行 future 让回调发生。 */
+    @SuppressWarnings("unchecked")
+    private ArgumentCaptor<Map<String, Object>> captureLogParams() {
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass((Class) Map.class);
+        verify(formatter).format(any(), captor.capture(), any(), anyString(), anyLong());
+        return captor;
+    }
+
+    /** 空闲+执行器在位桩；返回持有的执行 future 供用例手动完成（驱动结果回调同步收敛）。 */
+    private CompletableFuture<ExecutorResultBase> stubIdleAndRunningFlow() {
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class)))
-                .thenReturn(new CompletableFuture<>());
-        when(composer.execute(any(ExecutorType.class), anyString()))
-                .thenReturn(new CompletableFuture<>());
+        CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class)))
+                .thenReturn(future);
+        return future;
     }
 
     @Test
@@ -175,6 +217,28 @@ class QcmExecutionOrchestratorTest {
         }
     }
 
+    // ---------- 触发前预检（ADM 分钟数据源不可用=建任何记录之前拒绝） ----------
+
+    @Test
+    void trigger_admUnavailable_throwsBeforeAnyRecordIsInserted() {
+        when(registry.getIntegration("com.ecat:integration-env-air-device-manager")).thenReturn(null);
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.SCHEDULED, "system"));
+        assertEquals("分钟数据源不可用：ADM 集成(com.ecat:integration-env-air-device-manager)未加载", ex.getMessage());
+        verify(recordService, never()).insertQcmRecordBatch(anyList());
+        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
+    }
+
+    @Test
+    void trigger_passesAdmResolverToComposer() {
+        stubIdleAndRunningFlow();
+        orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.SCHEDULED, "system");
+        ArgumentCaptor<ReadingSourceResolver> resolver = ArgumentCaptor.forClass(ReadingSourceResolver.class);
+        verify(composer).execute(any(ExecutorType.class), anyString(), any(Map.class), resolver.capture());
+        assertTrue(resolver.getValue().resolve("logicdevice.so2") instanceof ComposerExecutionBridge.AdmMinuteStatSourceAdapter,
+                "解析器由 ADM 数据 SDK 适配而来，不是测试替身");
+    }
+
     @Test
     void batchInsert_singleTransactionNRecords() {
         QcExecutionRequest req = QcExecutionRequest.builder()
@@ -196,7 +260,7 @@ class QcmExecutionOrchestratorTest {
         }
         // 单仪器 flow 只注册一次，但批次全部行都挂到 executorMap
         assertEquals(3, entry.executorMap.size());
-        verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class));
+        verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
     }
 
     /** RUNNING 受理行 endTime 必须留空：end_time 的列义是「结束时刻」，运行中行没有结束时刻，
@@ -270,7 +334,7 @@ class QcmExecutionOrchestratorTest {
             assertNull(inserted.getGasNo());
             assertNull(inserted.getGasConcentration());
             assertNull(inserted.getGasConcentrationUnit());
-            verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class));
+            verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
         }
     }
 
@@ -287,7 +351,7 @@ class QcmExecutionOrchestratorTest {
             QcmRecord inserted = captureInsertedBatch(1).get(0);
             assertNull(inserted.getGasSource());
             assertNull(inserted.getGasConcentration());
-            verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class));
+            verify(composer, times(1)).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
         }
     }
 
@@ -330,7 +394,7 @@ class QcmExecutionOrchestratorTest {
 
         // 启动失败路径
         when(composer.isRunning()).thenReturn(false);
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class)))
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class)))
                 .thenThrow(new IllegalArgumentException("launch failed"));
         orchestrator.triggerExecution(singleInstrumentRequest().planId(9L).build(),
                 TriggerSource.REMOTE, "sdk");
@@ -372,7 +436,7 @@ class QcmExecutionOrchestratorTest {
         stubIdleAndRunningFlow();
         CompletableFuture<com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorResultBase> future =
                 new CompletableFuture<>();
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         BatchResult result = orchestrator.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
         assertEquals(BatchResult.Status.ACCEPTED, result.getStatus());
@@ -390,7 +454,7 @@ class QcmExecutionOrchestratorTest {
     @Test
     void launchFailure_persistedAsFailedTerminal() {
         when(composer.isRunning()).thenReturn(false);
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class)))
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class)))
                 .thenThrow(new IllegalArgumentException("Unknown ExecutorType: unknow"));
         orchestrator.triggerExecution(
                 singleInstrumentRequest().qcType("span_check")
@@ -420,7 +484,7 @@ class QcmExecutionOrchestratorTest {
         when(composer.isRunning()).thenAnswer(inv -> started.get() > 0);
         when(composer.getRunningExecutor()).thenAnswer(inv ->
                 started.get() > 0 ? mock(AbstractCalibrationFlow.class) : null);
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenAnswer(inv -> {
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenAnswer(inv -> {
             started.incrementAndGet();
             return new CompletableFuture<>();
         });
@@ -465,7 +529,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
 
         orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.SCHEDULED, "system");
         future.complete(bare);
@@ -515,7 +579,7 @@ class QcmExecutionOrchestratorTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> paramsCaptor = ArgumentCaptor.forClass((Class) Map.class);
         verify(composer).execute(eq(ExecutorType.getEnum("air.monitor.calibration.multi_zero_check")),
-                eq("so2"), paramsCaptor.capture());
+                eq("so2"), paramsCaptor.capture(), any(ReadingSourceResolver.class));
         Object instruments = paramsCaptor.getValue().get("instruments");
         assertTrue(instruments instanceof List, "instruments 必须 List<String> 直传，不得 JSON 化");
         assertEquals(Arrays.asList("so2", "no", "co", "o3"), instruments);
@@ -549,7 +613,7 @@ class QcmExecutionOrchestratorTest {
         BatchResult result = orchestrator.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
         assertEquals(BatchResult.Status.ACCEPTED, result.getStatus());
-        verify(composer, times(1)).execute(eq(ExecutorType.ZERO_CHECK), anyString(), any(Map.class));
+        verify(composer, times(1)).execute(eq(ExecutorType.ZERO_CHECK), anyString(), any(Map.class), any(ReadingSourceResolver.class));
     }
 
     @Test
@@ -557,7 +621,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         QcExecutionRequest req = QcExecutionRequest.builder()
                 .qcType("multi_zero_check")
                 .instruments(Arrays.asList("SO2", "NO2", "CO", "O3"))
@@ -615,6 +679,45 @@ class QcmExecutionOrchestratorTest {
         assertTrue(entry.executorMap.isEmpty());
     }
 
+    @Test
+    void multiZeroCheckOnly_envelopeDispatchesPerGasRow() {
+        CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
+        when(composer.isRunning()).thenReturn(false);
+        when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
+        QcExecutionRequest req = QcExecutionRequest.builder()
+                .qcType("multi_zero_check_only")
+                .instruments(Arrays.asList("SO2", "CO"))
+                .build();
+        orchestrator.triggerExecution(req, TriggerSource.MANUAL, "user");
+
+        // composer 对 MULTI_ZERO_CHECK_ONLY 同样返回多仪器信封；只检查不执行校准，两气子结果均为
+        // 需校准结论态——信封必须逐气分发，不得被当单气结果（走契约破裂通道整批 FAILED）
+        MultiZeroCheckResult envelope = new MultiZeroCheckResult();
+        envelope.getGasResults().put("so2", new CheckResult(CheckStatus.NEED_CALIBRATION, 0.35f));
+        envelope.getGasResults().put("co", new CheckResult(CheckStatus.NEED_CALIBRATION, 0.45f));
+        future.complete(envelope);
+
+        // execution_log 的 result 指标体与 statusMap.isPass 由子结果带入格式化器：两行各以记录码 "8"
+        // （多仪器只检查行落单气零点只检查码）收到自己的气子结果，结论 status/isPass = NEED_CALIBRATION/false
+        ArgumentCaptor<ExecutorResultBase> subCaptor = ArgumentCaptor.forClass(ExecutorResultBase.class);
+        verify(formatter, times(2)).format(any(), any(), subCaptor.capture(), eq("8"), anyLong());
+        for (ExecutorResultBase sub : subCaptor.getAllValues()) {
+            CheckResult gasSub = (CheckResult) sub;
+            assertEquals(CheckStatus.NEED_CALIBRATION, gasSub.getStatus());
+            assertFalse(gasSub.isPass());
+        }
+        verify(formatter, never()).formatStub(any(), any(), any(), anyString(), anyLong());
+        // 两行各自独立落终态 SUCCESS（标准质控语义：完成即 SUCCESS，未通过也 SUCCESS），非整批 FAILED
+        ArgumentCaptor<QcmRecord> recordCaptor = ArgumentCaptor.forClass(QcmRecord.class);
+        verify(recordService, times(4)).updateQcmRecord(recordCaptor.capture());
+        for (QcmRecord terminal : recordCaptor.getAllValues().subList(2, 4)) {
+            assertEquals(ExecutionStatusEnum.SUCCESS.getCode().intValue(), terminal.getExecutionStatus());
+            assertTrue(terminal.getResultEvaluation().contains("未通过"), terminal.getResultEvaluation());
+        }
+        assertTrue(entry.executorMap.isEmpty());
+    }
+
     // ---------- A7 execution_log 留痕：logParams 白名单含 calibrationPolicy（非空落/null 不落，与 flowParams 同构） ----------
 
     @Test
@@ -622,7 +725,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         orchestrator.triggerExecution(singleInstrumentRequest()
                 .calibrationPolicy("CALIBRATE_LOW_DRIFT").build(), TriggerSource.MANUAL, "user");
         future.complete(new CheckResult(CheckStatus.PASS, 1.2f));
@@ -640,7 +743,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
         future.complete(new CheckResult(CheckStatus.PASS, 1.2f));
 
@@ -659,7 +762,7 @@ class QcmExecutionOrchestratorTest {
         AbstractCalibrationFlow flow = mock(AbstractCalibrationFlow.class);
         when(flow.getExecutorPhases()).thenReturn(Collections.emptyList());
         when(composer.getRunningExecutor()).thenReturn(flow);
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         QcExecutionRequest req = QcExecutionRequest.builder()
                 .qcType("multi_zero_check")
                 .instruments(Arrays.asList("SO2", "NO2"))
@@ -689,13 +792,13 @@ class QcmExecutionOrchestratorTest {
         QcExecutionRequest req = singleInstrumentRequest()
                 .durationOverrides(new LinkedHashMap<>())
                 .build();
-        req.getDurationOverrides().put("sampleCount", 20);
-        req.getDurationOverrides().put("stableTimeSeconds", 600);
+        req.getDurationOverrides().put("stableWindowSize", 20);
+        req.getDurationOverrides().put("stableMaxWaitSeconds", 600);
         Map<String, Object> flowParams = QcmExecutionOrchestrator.buildFlowParams(req,
                 com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.ZERO_CHECK);
         assertEquals(0f, flowParams.get("spanConcentrationPpb"));
-        assertEquals(20, flowParams.get("sampleCount"));
-        assertEquals(600, flowParams.get("stableTimeSeconds"));
+        assertEquals(20, flowParams.get("stableWindowSize"));
+        assertEquals(600, flowParams.get("stableMaxWaitSeconds"));
     }
 
     @Test
@@ -706,13 +809,13 @@ class QcmExecutionOrchestratorTest {
                 .concentrationPpb(BigDecimal.valueOf(400))
                 .durationOverrides(new LinkedHashMap<>())
                 .build();
-        req.getDurationOverrides().put("sampleCount", 20);
-        req.getDurationOverrides().put("stableTimeSeconds", 600);
+        req.getDurationOverrides().put("stableWindowSize", 20);
+        req.getDurationOverrides().put("stableMaxWaitSeconds", 600);
         Map<String, Object> flowParams = QcmExecutionOrchestrator.buildFlowParams(req,
                 com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.SPAN_CHECK);
         assertEquals(400f, flowParams.get("spanConcentrationPpb"));
-        assertEquals(20, flowParams.get("sampleCount"));
-        assertEquals(600, flowParams.get("stableTimeSeconds"));
+        assertEquals(20, flowParams.get("stableWindowSize"));
+        assertEquals(600, flowParams.get("stableMaxWaitSeconds"));
     }
 
     @Test
@@ -722,13 +825,13 @@ class QcmExecutionOrchestratorTest {
                 .instruments(Arrays.asList("SO2", "NO2"))
                 .durationOverrides(new LinkedHashMap<>())
                 .build();
-        req.getDurationOverrides().put("sampleCount", 20);
+        req.getDurationOverrides().put("stableWindowSize", 20);
         Map<String, Object> flowParams = QcmExecutionOrchestrator.buildFlowParams(req,
                 QualityControlTypeEnum.MULTI_ZERO_CHECK);
         assertEquals(Arrays.asList("so2", "no"), flowParams.get("instruments"));
         assertEquals(0f, flowParams.get("spanConcentrationPpb"));
         assertEquals(5f, flowParams.get("flowRateLpm"));
-        assertEquals(20, flowParams.get("sampleCount"));
+        assertEquals(20, flowParams.get("stableWindowSize"));
         assertFalse(flowParams.containsKey("calibrationPolicy"), "null 策略不落键（composer 缺省 STANDARD）");
     }
 
@@ -745,6 +848,29 @@ class QcmExecutionOrchestratorTest {
         assertEquals(Collections.singletonList("co"), flowParams.get("instruments"));
         assertEquals(4.5f, flowParams.get("flowRateLpm"));
         assertEquals("CALIBRATE_LOW_DRIFT", flowParams.get("calibrationPolicy"));
+    }
+
+    @Test
+    void buildFlowParams_passesStableKeys_allTypes() {
+        // 稳定度七键经 durationOverrides 原样透传（取值合法性由 PlanParamValidator 前置把关，组装层不校验）
+        Map<String, Object> ov = new LinkedHashMap<>();
+        ov.put("stableMaxWaitSeconds", 1280);
+        ov.put("stableWindowSize", 5);
+        ov.put("stableThresholdPpb", 0.5);
+        ov.put("verificationMaxWaitSeconds", 300);
+        ov.put("verificationWindowSize", 2);
+        ov.put("minuteDataPollSeconds", 5);
+        ov.put("minuteDataGraceSeconds", 60);
+        for (String type : new String[]{"zero_check", "span_check", "multi_zero_check", "multi_check",
+                "precision_check", "accuracy_check", "conversion_check", "audit_span_check"}) {
+            QcExecutionRequest req = QcExecutionRequest.builder().qcType(type)
+                    .instruments("multi_zero_check".equals(type) ? Arrays.asList("SO2", "CO") : Collections.singletonList("SO2"))
+                    .concentrationPpb(new BigDecimal("400")).durationOverrides(ov).build();
+            Map<String, Object> p = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.valueOf(type.toUpperCase()));
+            for (Map.Entry<String, Object> e : ov.entrySet()) {
+                assertEquals(e.getValue(), p.get(e.getKey()), type + "/" + e.getKey());
+            }
+        }
     }
 
     // ---------- A6：策略三 flow 均生效（zero/span 透传；人工核查不受影响） ----------
@@ -815,7 +941,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
 
         long before = System.currentTimeMillis();
         orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
@@ -827,7 +953,7 @@ class QcmExecutionOrchestratorTest {
                 judgementCaptor.capture(), any(List.class), any(List.class),
                 eq(Instant.ofEpochMilli(1700000000000L)), eq(Instant.ofEpochMilli(1700000100000L)),
                 anyLong(), anyString(),
-                isNull());
+                isNull(), isNull());
         Map<String, Object> judgement = judgementCaptor.getValue();
         assertEquals(100.5, ((Number) judgement.get("stdValue")).doubleValue(), 1e-9);
         assertEquals(Boolean.TRUE, judgement.get("isPass"));
@@ -842,7 +968,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
 
         long before = System.currentTimeMillis();
         orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
@@ -852,7 +978,7 @@ class QcmExecutionOrchestratorTest {
         org.mockito.ArgumentCaptor<Long> millisCaptor = org.mockito.ArgumentCaptor.forClass(Long.class);
         verify(snapshotWriter).freezeResultSnapshot(eq(100L), anyString(), any(Map.class),
                 any(List.class), any(List.class), isNull(), isNull(), millisCaptor.capture(),
-                anyString(), isNull());
+                anyString(), isNull(), isNull());
         assertTrue(millisCaptor.getValue() >= before && millisCaptor.getValue() <= after,
                 "flowStartMillis 应取受理时刻");
     }
@@ -864,7 +990,7 @@ class QcmExecutionOrchestratorTest {
         verify(snapshotWriter, never()).freezeResultSnapshot(anyLong(),
                 anyString(), any(Map.class), any(List.class), any(List.class),
                 isNull(), isNull(), anyLong(),
-                org.mockito.ArgumentMatchers.any(), isNull());
+                org.mockito.ArgumentMatchers.any(), isNull(), isNull());
     }
 
     // ---------- 缺设备降级运行：missingDevices → failure_reason + SUCCESS 终态 ----------
@@ -875,7 +1001,7 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
         future.complete(result);
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
@@ -936,9 +1062,8 @@ class QcmExecutionOrchestratorTest {
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
         when(composer.isRunning()).thenReturn(false);
         when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
-        // 人工核查无时长覆盖/浓度时 flowParams 为空，走两参 execute 重载
-        when(composer.execute(any(ExecutorType.class), anyString())).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
+        // 人工核查无时长覆盖/浓度时 flowParams 仅空 Map，同样经四参 execute 携读数解析器下发
         orchestrator.triggerExecution(singleInstrumentRequest().qcType("audit_span_check").build(),
                 TriggerSource.MANUAL, "user");
         future.complete(notPass);
@@ -1010,14 +1135,14 @@ class QcmExecutionOrchestratorTest {
                 "QUEUE_NOT_SUPPORTED", "SDK 触发不支持排队");
 
         verify(composer, never()).isRunning();
-        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class));
+        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
         // 只写库不启动执行：executorMap 不挂 flow，计划推进也不参与（planId=null）
         assertTrue(entry.executorMap.isEmpty());
         verify(planMapper, never()).updateLastFireTime(any(), any(Instant.class), anyString());
         verify(snapshotWriter, never()).freezeResultSnapshot(anyLong(),
                 anyString(), any(Map.class), any(List.class), any(List.class),
                 isNull(), isNull(), anyLong(),
-                org.mockito.ArgumentMatchers.any(), isNull());
+                org.mockito.ArgumentMatchers.any(), isNull(), isNull());
     }
 
     @Test
@@ -1182,7 +1307,7 @@ class QcmExecutionOrchestratorTest {
         stubIdleAndRunningFlow();
         when(composer.getRunningExecutor()).thenReturn(flow);
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         BatchResult accepted = orchestrator.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
         List<QcmRecord> inserted = captureInsertedBatch(1);
@@ -1230,14 +1355,14 @@ class QcmExecutionOrchestratorTest {
                 mock(QcmRecordPhaseMapper.class), mock(QcmRecordKeyParamMapper.class),
                 mock(QcmRecordPointMapper.class), core);
         QcmExecutionOrchestrator wired = new QcmExecutionOrchestrator(
-                recordService, planMapper, recordMapper, core, realWriter);
+                recordService, planMapper, recordMapper, core, realWriter, pairingService);
         wired.setFormatters(Collections.singletonList(formatter));
 
         AbstractCalibrationFlow flow = mock(AbstractCalibrationFlow.class);
         stubIdleAndRunningFlow();
         when(composer.getRunningExecutor()).thenReturn(flow);
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         BatchResult accepted = wired.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
         List<QcmRecord> inserted = captureInsertedBatch(1);
@@ -1268,7 +1393,7 @@ class QcmExecutionOrchestratorTest {
         stubIdleAndRunningFlow();
         when(composer.getRunningExecutor()).thenReturn(flow);
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         BatchResult accepted = orchestrator.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
         List<QcmRecord> inserted = captureInsertedBatch(1);
@@ -1304,7 +1429,7 @@ class QcmExecutionOrchestratorTest {
         stubIdleAndRunningFlow();
         when(composer.getRunningExecutor()).thenReturn(flow);
         CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
-        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class))).thenReturn(future);
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
         BatchResult accepted = orchestrator.triggerExecution(
                 singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
         List<QcmRecord> inserted = captureInsertedBatch(1);
@@ -1417,8 +1542,7 @@ class QcmExecutionOrchestratorTest {
         assertTrue(marked.getResultEvaluation().contains("周核查-SO2-跨度"), marked.getResultEvaluation());
         // 让位=不调 composer：不查忙、不启动 flow
         verify(composer, never()).isRunning();
-        verify(composer, never()).execute(any(ExecutorType.class), anyString());
-        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class));
+        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
     }
 
     @Test
@@ -1438,5 +1562,257 @@ class QcmExecutionOrchestratorTest {
         assertEquals(inserted.get(0).getBatchId(), inserted.get(1).getBatchId());
         verify(recordService, times(2)).updateQcmRecord(any(QcmRecord.class));
         verify(composer, never()).isRunning();
+    }
+
+    // ---------- 只检查三分支装配与记录码显式映射 ----------
+
+    @Test
+    void buildFlowParams_existingEightTypes_byteIdentical() {
+        // 既有八类型产物一字不动（AC1-03 既有行为零变化）：同一份满配请求逐类型断言「键集合 + 每键取值」
+        QcExecutionRequest req = QcExecutionRequest.builder().instruments(Arrays.asList("SO2", "CO"))
+                .durationOverrides(Collections.singletonMap("commandDelaySeconds", 3)).concentrationPpb(new BigDecimal("500"))
+                .calibrationPolicy("CALIBRATE_LOW_DRIFT").flowRateLpm(new BigDecimal("4.5")).pointPercents(Arrays.asList(20f, 40f)).build();
+
+        Map<String, Object> zero = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.ZERO_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("spanConcentrationPpb", "commandDelaySeconds", "calibrationPolicy", "flowRateLpm")), zero.keySet());
+        assertEquals(0f, zero.get("spanConcentrationPpb"));
+        assertEquals(3, zero.get("commandDelaySeconds"));
+        assertEquals("CALIBRATE_LOW_DRIFT", zero.get("calibrationPolicy"));
+        assertEquals(4.5f, zero.get("flowRateLpm"));
+
+        Map<String, Object> span = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.SPAN_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("spanConcentrationPpb", "commandDelaySeconds", "calibrationPolicy", "flowRateLpm")), span.keySet());
+        assertEquals(500f, span.get("spanConcentrationPpb"));
+        assertEquals(3, span.get("commandDelaySeconds"));
+        assertEquals("CALIBRATE_LOW_DRIFT", span.get("calibrationPolicy"));
+        assertEquals(4.5f, span.get("flowRateLpm"));
+
+        Map<String, Object> audit = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.AUDIT_SPAN_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("spanConcentrationPpb", "commandDelaySeconds", "flowRateLpm")), audit.keySet());
+        assertEquals(500f, audit.get("spanConcentrationPpb"));
+        assertEquals(3, audit.get("commandDelaySeconds"));
+        assertEquals(4.5f, audit.get("flowRateLpm"));
+
+        Map<String, Object> multiZero = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.MULTI_ZERO_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("instruments", "spanConcentrationPpb", "commandDelaySeconds", "calibrationPolicy", "flowRateLpm")), multiZero.keySet());
+        assertEquals(Arrays.asList("so2", "co"), multiZero.get("instruments"));
+        assertEquals(0f, multiZero.get("spanConcentrationPpb"));
+        assertEquals(3, multiZero.get("commandDelaySeconds"));
+        assertEquals("CALIBRATE_LOW_DRIFT", multiZero.get("calibrationPolicy"));
+        assertEquals(4.5f, multiZero.get("flowRateLpm"));
+
+        Map<String, Object> multi = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.MULTI_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("commandDelaySeconds", "multiPointPercents", "flowRateLpm")), multi.keySet());
+        assertEquals(3, multi.get("commandDelaySeconds"));
+        assertSame(req.getPointPercents(), multi.get("multiPointPercents"));
+        assertEquals(4.5f, multi.get("flowRateLpm"));
+
+        Map<String, Object> precision = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.PRECISION_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("commandDelaySeconds", "flowRateLpm")), precision.keySet());
+        assertEquals(3, precision.get("commandDelaySeconds"));
+        assertEquals(4.5f, precision.get("flowRateLpm"));
+
+        Map<String, Object> accuracy = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.ACCURACY_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("commandDelaySeconds", "accuracyPointPercents", "flowRateLpm")), accuracy.keySet());
+        assertEquals(3, accuracy.get("commandDelaySeconds"));
+        assertSame(req.getPointPercents(), accuracy.get("accuracyPointPercents"));
+        assertEquals(4.5f, accuracy.get("flowRateLpm"));
+
+        Map<String, Object> conversion = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.CONVERSION_CHECK);
+        assertEquals(new HashSet<>(Arrays.asList("commandDelaySeconds", "flowRateLpm")), conversion.keySet());
+        assertEquals(3, conversion.get("commandDelaySeconds"));
+        assertEquals(4.5f, conversion.get("flowRateLpm"));
+
+        // 跨度分支无浓度取 FlowDefaults 缺省（旧调度入参无浓度的固定浓度语义）：SO2=400f 与 CO=40000f
+        // 两者不等，分别取值断言
+        Map<String, Object> spanNoConcSo2 = QcmExecutionOrchestrator.buildFlowParams(
+                QcExecutionRequest.builder().instruments(Collections.singletonList("SO2")).build(), QualityControlTypeEnum.SPAN_CHECK);
+        assertEquals(FlowDefaults.DEFAULT_SPAN_CONCENTRATION_PPB, spanNoConcSo2.get("spanConcentrationPpb"));
+        Map<String, Object> spanNoConcCo = QcmExecutionOrchestrator.buildFlowParams(
+                QcExecutionRequest.builder().instruments(Collections.singletonList("CO")).build(), QualityControlTypeEnum.SPAN_CHECK);
+        assertEquals(FlowDefaults.DEFAULT_SPAN_CONCENTRATION_PPB_CO, spanNoConcCo.get("spanConcentrationPpb"));
+    }
+
+    @Test
+    void spanCheckOnly_putsPlanConcentration_andNeverPolicy() {
+        QcExecutionRequest req = QcExecutionRequest.builder().qcType("span_check_only").instruments(Arrays.asList("SO2"))
+                .concentrationPpb(new BigDecimal("500")).calibrationPolicy("CALIBRATE_LOW_DRIFT").build();
+        Map<String, Object> p = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.SPAN_CHECK_ONLY);
+        assertEquals(500f, p.get("spanConcentrationPpb"));
+        assertFalse(p.containsKey("calibrationPolicy"), "只检查类型不落策略键");
+    }
+
+    @Test
+    void zeroCheckOnly_sameAsZeroCheckExceptPolicy() {
+        QcExecutionRequest req = QcExecutionRequest.builder().qcType("zero_check_only").instruments(Arrays.asList("SO2"))
+                .durationOverrides(Collections.singletonMap("zeroGasOpenDelaySeconds", 5)).build();
+        Map<String, Object> flowParams = QcmExecutionOrchestrator.buildFlowParams(req, QualityControlTypeEnum.ZERO_CHECK_ONLY);
+        assertEquals(0f, flowParams.get("spanConcentrationPpb"));
+        assertEquals(5, flowParams.get("zeroGasOpenDelaySeconds"));
+        assertFalse(flowParams.containsKey("calibrationPolicy"),
+                "只检查类型不带校准策略（composer 对该组合直接拒绝）");
+    }
+
+    @Test
+    void multiZeroCheckOnly_sameParamsAsMultiZeroCheck() {
+        QcExecutionRequest.QcExecutionRequestBuilder b = QcExecutionRequest.builder().instruments(Arrays.asList("SO2", "CO"));
+        Map<String, Object> a = QcmExecutionOrchestrator.buildFlowParams(b.qcType("multi_zero_check_only").build(), QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY);
+        Map<String, Object> e = QcmExecutionOrchestrator.buildFlowParams(b.qcType("multi_zero_check").build(), QualityControlTypeEnum.MULTI_ZERO_CHECK);
+        assertEquals(Arrays.asList("so2", "co"), a.get("instruments"));
+        assertEquals(0f, a.get("spanConcentrationPpb"));
+        assertEquals(5f, a.get("flowRateLpm"));
+        assertEquals(e, a, "只检查多仪器与多仪器检查同参（入参均不带策略）");
+    }
+
+    @Test
+    void recordCode_checkOnlyTypesMapped() {
+        stubIdleAndRunningFlow();
+        orchestrator.triggerExecution(QcExecutionRequest.builder().qcType("span_check_only")
+                .instruments(Arrays.asList("SO2")).planSnapshotJson("{}").build(), TriggerSource.SCHEDULED, "system");
+        QcmRecord span = captureInsertedBatch(1).get(0);
+        assertEquals("9", span.getQualityControlType());
+        assertEquals("air.monitor.calibration.span_check_only", span.getFlowType());
+
+        orchestrator.triggerExecution(QcExecutionRequest.builder().qcType("multi_zero_check_only")
+                .instruments(Arrays.asList("SO2", "CO")).planSnapshotJson("{}").build(), TriggerSource.SCHEDULED, "system");
+        // 第二批从累计第 2 次插入取回（captureInsertedBatch 的 times(1) 语义只覆盖第一批）
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QcmRecord>> batches = ArgumentCaptor.forClass((Class) List.class);
+        verify(recordService, times(2)).insertQcmRecordBatch(batches.capture());
+        List<QcmRecord> rows = batches.getAllValues().get(1);
+        for (QcmRecord r : rows) {
+            assertEquals("8", r.getQualityControlType(), "多仪器只检查台账行落零点族只检查码 8");
+            assertEquals("air.monitor.calibration.multi_zero_check_only", r.getFlowType());
+        }
+        verify(composer).execute(eq(ExecutorType.getEnum("air.monitor.calibration.multi_zero_check_only")),
+                eq("so2"), any(), any());
+
+        // 零点只检查（单气）：行落自身码 "8"（与多仪器只检查行同码，同零点报表配对域）
+        orchestrator.triggerExecution(QcExecutionRequest.builder().qcType("zero_check_only")
+                .instruments(Arrays.asList("SO2")).planSnapshotJson("{}").build(), TriggerSource.SCHEDULED, "system");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QcmRecord>> thirdBatch = ArgumentCaptor.forClass((Class) List.class);
+        verify(recordService, times(3)).insertQcmRecordBatch(thirdBatch.capture());
+        for (QcmRecord r : thirdBatch.getAllValues().get(2)) {
+            assertEquals("8", r.getQualityControlType(), "零点只检查台账行落自身码 8");
+            assertEquals("air.monitor.calibration.zero_check_only", r.getFlowType());
+        }
+    }
+
+    // ---------- 跨度触发前零点漂移解析：人工录入 > 同日配对 > 无（配对查询失败=触发失败不降级） ----------
+
+    @Test
+    void spanTrigger_pairedZero_flowParamsCarryPpbAndSource_logParamsCarryRecordAndMinute() {
+        CompletableFuture<ExecutorResultBase> future = stubIdleAndRunningFlow();
+        when(pairingService.findZeroBefore(eq("1"), any())).thenReturn(Optional.of(
+                new ZeroRecordPairingService.ZeroPairing(101L, 0.35f, Instant.parse("2026-12-07T00:05:00Z"), false, true)));
+        orchestrator.triggerExecution(spanReq("SO2"), TriggerSource.SCHEDULED, "system");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> fp = ArgumentCaptor.forClass((Class) Map.class);
+        verify(composer).execute(eq(ExecutorType.getEnum("air.monitor.calibration.span_check")), eq("so2"), fp.capture(), any(ReadingSourceResolver.class));
+        assertEquals(0.35f, fp.getValue().get("zeroResponsePpb"));
+        assertEquals("PAIRED", fp.getValue().get("zeroResponseSource"));
+        captureInsertedBatch(1);
+        future.complete(new CheckResult(CheckStatus.PASS, 1.2f));
+        ArgumentCaptor<Map<String, Object>> logParams = captureLogParams();
+        assertEquals(101L, logParams.getValue().get("zeroRecordId"));
+        assertEquals(0.35f, logParams.getValue().get("zeroResponsePpb"));
+        assertEquals("2026-12-07T00:05:00Z", logParams.getValue().get("zeroResponseMinute"), "Instant 不进 execution_log 的标量白名单，落 ISO 串");
+        assertEquals("PAIRED", logParams.getValue().get("zeroResponseSource"));
+    }
+
+    @Test
+    void spanTrigger_manualValue_skipsPairing_sourceManual() {
+        CompletableFuture<ExecutorResultBase> future = stubIdleAndRunningFlow();
+        QcExecutionRequest req = QcExecutionRequest.builder().qcType("span_check").instruments(Collections.singletonList("SO2"))
+                .concentrationPpb(new BigDecimal("400")).zeroResponseManualPpb(new BigDecimal("0.5")).planSnapshotJson("{}").build();
+        orchestrator.triggerExecution(req, TriggerSource.MANUAL, "admin");
+        verify(pairingService, never()).findZeroBefore(anyString(), any());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> fp = ArgumentCaptor.forClass((Class) Map.class);
+        verify(composer).execute(any(ExecutorType.class), anyString(), fp.capture(), any(ReadingSourceResolver.class));
+        assertEquals(0.5f, fp.getValue().get("zeroResponsePpb"));
+        assertEquals("MANUAL", fp.getValue().get("zeroResponseSource"));
+        future.complete(new CheckResult(CheckStatus.PASS, 1.2f));
+        assertNull(captureLogParams().getValue().get("zeroRecordId"), "MANUAL 无历史零点记录可溯源，不落记录 id 键");
+    }
+
+    @Test
+    void spanTrigger_noPairing_noZeroKeys_spanOnly() {
+        stubIdleAndRunningFlow();
+        when(pairingService.findZeroBefore(anyString(), any())).thenReturn(Optional.empty());
+        orchestrator.triggerExecution(spanReq("SO2"), TriggerSource.SCHEDULED, "system");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> fp = ArgumentCaptor.forClass((Class) Map.class);
+        verify(composer).execute(any(ExecutorType.class), anyString(), fp.capture(), any(ReadingSourceResolver.class));
+        assertFalse(fp.getValue().containsKey("zeroResponsePpb"));
+        assertFalse(fp.getValue().containsKey("zeroResponseSource"));
+    }
+
+    @Test
+    void spanTrigger_pairingQueryThrows_failsWithoutComposerCall() {
+        stubIdleAndRunningFlow();
+        when(pairingService.findZeroBefore(anyString(), any())).thenThrow(new IllegalStateException("db down"));
+        BatchResult result = orchestrator.triggerExecution(spanReq("SO2"), TriggerSource.SCHEDULED, "system");
+        verify(composer, never()).execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class));
+        captureInsertedBatch(1);
+        // 失败文案落 result_evaluation（人读消息）；execution_log 走 formatStub 的 JSON，mock 下为 "{}"。
+        // markBatch(RUNNING) 与桩终态改写同一记录引用，argThat 会双命中——沿本类惯例按序取末次调用
+        ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
+        verify(recordService, times(2)).updateQcmRecord(captor.capture());
+        QcmRecord terminal = captor.getAllValues().get(1);
+        assertEquals(ExecutionStatusEnum.FAILED.getCode().intValue(), terminal.getExecutionStatus());
+        assertTrue(terminal.getResultEvaluation().contains("零点漂移解析失败"),
+                "失败原因须整批留痕（「查不了」不当「没有」）：" + terminal.getResultEvaluation());
+        assertTrue(terminal.getResultEvaluation().contains("db down"));
+        assertEquals(BatchResult.Status.ACCEPTED, result.getStatus(), "与启动失败同构：整批已落 FAILED 终态，不向调用方重抛");
+    }
+
+    @Test
+    void nonSpanTrigger_neverCallsPairing() {
+        stubIdleAndRunningFlow();
+        orchestrator.triggerExecution(zeroReq("SO2"), TriggerSource.SCHEDULED, "system");
+        verify(pairingService, never()).findZeroBefore(anyString(), any());
+    }
+
+    // ---------- 跨度漂移五列快照装配：判定零点响应值非数值=数据破坏硬抛（不静默冻 NULL） ----------
+
+    /** 判定 zeroResponsePpb 非 Number（composer 契约破坏/日志被外部改坏）→ 硬抛含键名，
+     * 不静默冻 NULL——NULL 快照会让产出行带 SPAN_MINUS_ZERO 公式却无零点响应值，漂移口径说不清。 */
+    @Test
+    void spanZeroSnapshot_badPpbType_hardFailsWithKeyName() {
+        String logJson = "{\"params\":{\"zeroRecordId\":101,"
+                + "\"zeroResponseMinute\":\"2026-12-07T00:05:00Z\",\"zeroResponseSource\":\"PAIRED\"},"
+                + "\"result\":{\"driftFormula\":\"SPAN_MINUS_ZERO\",\"zeroResponsePpb\":\"0.35\"}}";
+        QcmRecord record = new QcmRecord();
+        record.setId(9L);
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> orchestrator.freezeSnapshotFromLog(record, logJson, QualityControlTypeEnum.SPAN_CHECK, 1L, "system"));
+        assertTrue(ex.getMessage().contains("zeroResponsePpb"), "异常含键名：" + ex.getMessage());
+        verify(snapshotWriter, never()).freezeResultSnapshot(anyLong(), anyString(), any(Map.class),
+                any(List.class), any(List.class), isNull(), isNull(), anyLong(),
+                anyString(), any(), isNull());
+    }
+
+    /** 对照：数值型 zeroResponsePpb 照常冻结（同链路 deviceValueMinute 坏值/系数非 List 硬抛的对称面）。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void spanZeroSnapshot_numericPpb_frozenWithComposerValue() {
+        String logJson = "{\"params\":{\"zeroRecordId\":101,"
+                + "\"zeroResponseMinute\":\"2026-12-07T00:05:00Z\",\"zeroResponseSource\":\"PAIRED\"},"
+                + "\"result\":{\"driftFormula\":\"SPAN_MINUS_ZERO\",\"zeroResponsePpb\":0.35}}";
+        QcmRecord record = new QcmRecord();
+        record.setId(9L);
+        record.setParameter("1");
+        orchestrator.freezeSnapshotFromLog(record, logJson, QualityControlTypeEnum.SPAN_CHECK, 1L, "system");
+        org.mockito.ArgumentCaptor<ResultSnapshotWriter.SpanZeroSnapshot> z =
+                org.mockito.ArgumentCaptor.forClass(ResultSnapshotWriter.SpanZeroSnapshot.class);
+        verify(snapshotWriter).freezeResultSnapshot(eq(9L), eq("air.monitor.calibration.span_check"),
+                any(Map.class), any(List.class), any(List.class), isNull(), isNull(), eq(1L),
+                eq("1"), eq("system"), z.capture());
+        assertEquals(new BigDecimal("0.35"), z.getValue().getZeroResponsePpb());
+        assertEquals(Instant.parse("2026-12-07T00:05:00Z"), z.getValue().getZeroResponseMinute());
+        assertEquals(101L, z.getValue().getZeroRecordId());
+        assertEquals("PAIRED", z.getValue().getZeroResponseSource());
     }
 }

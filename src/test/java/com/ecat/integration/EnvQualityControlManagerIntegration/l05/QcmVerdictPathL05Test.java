@@ -2,6 +2,7 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.l05;
 
 import com.ecat.core.EcatCore;
 import com.ecat.core.Integration.IntegrationRegistry;
+import com.ecat.integration.EnvCalibrationComposerIntegration.CalibrationMode;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CalibrationPolicy;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckStatus;
@@ -9,7 +10,15 @@ import com.ecat.integration.EnvCalibrationComposerIntegration.ComposerContext;
 import com.ecat.integration.EnvCalibrationComposerIntegration.EnvCalibrationComposerIntegration;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorResultBase;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorType;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.EnvAirDeviceManagerIntegration;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.api.AirDeviceDataSdk;
+import com.ecat.integration.EnvCalibrationComposerIntegration.MinuteStatSourceException;
 import com.ecat.integration.EnvCalibrationComposerIntegration.MissingDevice;
+import com.ecat.integration.EnvCalibrationComposerIntegration.ReadingSourceResolver;
+import com.ecat.integration.EnvCalibrationComposerIntegration.ReadingTarget;
+import com.ecat.integration.EnvCalibrationComposerIntegration.StableCriteria;
+import com.ecat.integration.EnvCalibrationComposerIntegration.StableReading;
+import com.ecat.integration.EnvCalibrationComposerIntegration.StabilityTrace;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ZeroCheckFlow;
 import com.ecat.integration.EnvQualityControlManagerIntegration.EnvQualityControlManagerIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
@@ -22,6 +31,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmPlanMa
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.ResultSnapshotWriter;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.ZeroRecordPairingService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.BatchResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.QcExecutionRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource;
@@ -36,6 +46,7 @@ import org.mockito.ArgumentCaptor;
 import org.objenesis.ObjenesisStd;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -69,14 +80,14 @@ import static org.mockito.Mockito.when;
 /**
  * L0.5 伪集成层（M7.1，qcm 域首落地）：判定算法验证秒级化（G4 / round4 走查痛点 8）。
  *
- * <p>判定算法外部依赖面笔记（读 src/main 梳理，2026-10-24）：</p>
+ * <p>判定算法外部依赖面笔记（composer 5.0.0 分钟取数形态）：</p>
  * <ul>
- *   <li>判定真身=composer 仓 {@code ZeroCheckFlow}：drift=采样均值 →
+ *   <li>判定真身=composer 仓 {@code ZeroCheckFlow}：drift=稳定即停的 ADM 分钟均值 →
  *       {@code CalibrationPolicy.classify(absDrift, passLimit, calibLimit)} 分档
  *       （STANDARD 三档 PASS/NEED_CALIBRATION/EXCEED_LIMIT；CALIBRATE_LOW_DRIFT 两档
  *       合格区内也校）→ CheckResult(status, deviceValue)；NaN 前置拦截保底 NO_DATA。</li>
  *   <li>相位时序=PhaseManager：prepare/setup/check/calibration/recovery 五相位，
- *       nextPhase 记 Instant 时间戳，预估秒数=ctx 参数算术（cmdDelay×n+5 等）。</li>
+ *       nextPhase 记 Instant 时间戳，预估秒数=ctx 参数算术（check=稳定上界+宽限+余量等）。</li>
  *   <li>composer 交互面=isRunning/execute/getRunningExecutor（bridge 经 Object 强转，
  *       设备读写全走 LogicDevice attr）。</li>
  *   <li>qcm 侧=orchestrator 三源触发 → bridge 回调四分支 → 真 EnvQualityControlTask
@@ -84,15 +95,18 @@ import static org.mockito.Mockito.when;
  *       台账+三子表冻结。</li>
  * </ul>
  *
- * <p>L0.5 分界：设备面（LogicDevice/ILogicAttribute）与时长参数 mock/归零，
- * flow 相位推进、漂移分档、自动校准、恢复链、回调落库、execution_log 组装、
- * 快照冻结全部走生产代码——原「只有 e2e 能验」的判定路径下沉为秒级单测。</p>
+ * <p>L0.5 分界：设备面（LogicDevice/ILogicAttribute）mock、时长命令参数归零、分钟取数走
+ * collectStableReading 覆写缝（预设读数/失败/挂起门三态注入），flow 相位推进、漂移分档、
+ * 自动校准、恢复链、回调落库、execution_log 组装、快照冻结全部走生产代码——
+ * 原「只有 e2e 能验」的判定路径下沉为秒级单测。</p>
  *
  * @author coffee
  */
 class QcmVerdictPathL05Test {
 
     private static final String GAS = "so2";
+    /** 预设读数的取值分钟（值与分钟成对落 CheckResult，本测试只断言值）。 */
+    private static final Instant READING_MINUTE = Instant.parse("2026-12-07T08:05:00Z");
 
     private IQcmRecordService recordService;
     private QcmPlanMapper planMapper;
@@ -118,41 +132,74 @@ class QcmVerdictPathL05Test {
     private final AtomicReference<ComposerContextRef> ctxRef = new AtomicReference<>();
 
     /**
-     * 真 ZeroCheckFlow 的测试面：仅注入分析仪读值序列（模拟采样）。
-     * readValues=null 时走真实读路径——设备 attr 缺失即命中生产「属性缺失」异常点（断连用例）。
-     * delayAsync 不打桩：ctx 时长参数归零后 seconds<=0 自然直通；并发用例给 stableTime=1
-     * 走真实调度等待，作为「B 计划触发时 A 相位仍在推进」的确定性时间墙。
+     * 真 ZeroCheckFlow 的测试面：覆写分钟取数缝 collectStableReading（判定段与校后复测段
+     * 的唯一取数入口），按用例注入预设稳定读数、取数失败或挂起门——轮询/判稳/到时的取数
+     * 算法不在本测试被测面内，验证的是「composer 判定结果 → qcm 记录结论」链路。
+     * delayAsync 不打桩：ctx 命令类时长参数归零后 seconds&lt;=0 自然直通；并发用例用挂起门
+     * 作确定性时间墙（无 sleep）。
      */
     static class TestableZeroCheckFlow extends ZeroCheckFlow {
-        private Iterator<Float> readValues;
+        /** 预设稳定读数队列：判定段、校后复测段按序消费。 */
+        private Iterator<StableReading> readings;
+        /** 取数失败注入（断连用例）：与真实链路同型的 MinuteStatSourceException。 */
+        private RuntimeException readFailure;
+        /** 取数挂起门（并发用例）：挂住的 future 由测试手动完成，作确定性时间墙。 */
+        private CompletableFuture<StableReading> readingGate;
 
         TestableZeroCheckFlow(ComposerContext ctx, String gas) {
             super(ctx, gas);
         }
 
-        void injectReadValues(List<Float> values) {
-            this.readValues = values.iterator();
+        void injectReadings(List<StableReading> values) {
+            this.readings = values.iterator();
+        }
+
+        void injectReadFailure(RuntimeException failure) {
+            this.readFailure = failure;
+        }
+
+        void holdReadingAtGate(CompletableFuture<StableReading> gate) {
+            this.readingGate = gate;
         }
 
         @Override
-        protected float readAnalyzerValue(String attrId) {
-            if (readValues == null) {
-                return super.readAnalyzerValue(attrId);
+        protected CompletableFuture<StableReading> collectStableReading(ReadingTarget target, StableCriteria criteria) {
+            if (readFailure != null) {
+                CompletableFuture<StableReading> failed = new CompletableFuture<>();
+                failed.completeExceptionally(readFailure);
+                return failed;
             }
-            return readValues.next();
+            if (readingGate != null) {
+                return readingGate;
+            }
+            // 未预置读数=用例装配缺口：如实失败，不静默复用旧读数掩盖
+            if (readings == null || !readings.hasNext()) {
+                CompletableFuture<StableReading> failed = new CompletableFuture<>();
+                failed.completeExceptionally(new IllegalStateException(
+                        "测试未预置稳定读数: 设备=" + target.getLogicDeviceUniqueId() + " 属性=" + target.getAttrId()));
+                return failed;
+            }
+            return CompletableFuture.completedFuture(readings.next());
         }
     }
 
-    /** ctx 装配参数（零延迟缺省，策略/稳定等待/读值序列按用例覆写；readValues=null=走真实读路径）。 */
+    /** 用例装配参数（命令类时长归零缺省）：策略 + 取数注入三选一（读数序列 / 失败 / 挂起门）。 */
     private static final class ComposerContextRef {
         final CalibrationPolicy policy;
-        final int stableTimeSeconds;
-        final List<Float> readValues;
+        final List<StableReading> readings;
+        final RuntimeException readFailure;
+        final CompletableFuture<StableReading> readingGate;
 
-        ComposerContextRef(CalibrationPolicy policy, int stableTimeSeconds, List<Float> readValues) {
+        ComposerContextRef(CalibrationPolicy policy, List<StableReading> readings) {
+            this(policy, readings, null, null);
+        }
+
+        ComposerContextRef(CalibrationPolicy policy, List<StableReading> readings,
+                           RuntimeException readFailure, CompletableFuture<StableReading> readingGate) {
             this.policy = policy;
-            this.stableTimeSeconds = stableTimeSeconds;
-            this.readValues = readValues;
+            this.readings = readings;
+            this.readFailure = readFailure;
+            this.readingGate = readingGate;
         }
     }
 
@@ -171,6 +218,10 @@ class QcmVerdictPathL05Test {
         when(core.getIntegrationRegistry()).thenReturn(registry);
         when(registry.getIntegration("integration-env-calibration-composer")).thenReturn(composer);
         when(registry.getIntegration("integration-env-qc-manager")).thenReturn(entry);
+        // 触发路径先过「分钟数据源预检」：registry 须能给出 ADM 集成及其数据 SDK
+        EnvAirDeviceManagerIntegration adm = mock(EnvAirDeviceManagerIntegration.class);
+        when(adm.getAirDeviceDataSdk()).thenReturn(mock(AirDeviceDataSdk.class));
+        when(registry.getIntegration("com.ecat:integration-env-air-device-manager")).thenReturn(adm);
         // 模拟 insertBatch 的 useGeneratedKeys id 回填（生产由 DB 驱动回填）
         when(recordService.insertQcmRecordBatch(anyList())).thenAnswer(inv -> {
             List<QcmRecord> inserted = inv.getArgument(0);
@@ -190,7 +241,8 @@ class QcmVerdictPathL05Test {
         // 真 formatter + 真 snapshotWriter：execution_log JSON 契约与三子表冻结全走生产代码
         ResultSnapshotWriter snapshotWriter = new ResultSnapshotWriter(
                 recordMapper, phaseMapper, keyParamMapper, pointMapper, core);
-        orchestrator = new QcmExecutionOrchestrator(recordService, planMapper, recordMapper, core, snapshotWriter);
+        orchestrator = new QcmExecutionOrchestrator(recordService, planMapper, recordMapper, core, snapshotWriter,
+                mock(ZeroRecordPairingService.class));
         orchestrator.setFormatters(Collections.singletonList(new EnvQualityControlTask()));
 
         // 伪 composer：execute 启动真 flow（相位推进/判定/恢复全真），isRunning/句柄由真 flow 状态驱动
@@ -199,11 +251,17 @@ class QcmVerdictPathL05Test {
             return flow != null && flow.isRunning();
         });
         when(composer.getRunningExecutor()).thenAnswer(inv -> launchedFlow.get());
-        when(composer.execute(any(ExecutorType.class), anyString(), anyMap())).thenAnswer(inv -> {
+        when(composer.execute(any(ExecutorType.class), anyString(), anyMap(), any(ReadingSourceResolver.class))).thenAnswer(inv -> {
             ComposerContextRef ref = ctxRef.get();
-            TestableZeroCheckFlow flow = new TestableZeroCheckFlow(buildCtx(ref.policy, ref.stableTimeSeconds), GAS);
-            if (ref.readValues != null) {
-                flow.injectReadValues(ref.readValues);
+            TestableZeroCheckFlow flow = new TestableZeroCheckFlow(buildCtx(ref.policy), GAS);
+            if (ref.readings != null) {
+                flow.injectReadings(ref.readings);
+            }
+            if (ref.readFailure != null) {
+                flow.injectReadFailure(ref.readFailure);
+            }
+            if (ref.readingGate != null) {
+                flow.holdReadingAtGate(ref.readingGate);
             }
             launchedFlow.set(flow);
             CompletableFuture<ExecutorResultBase> future = flow.execute();
@@ -216,7 +274,7 @@ class QcmVerdictPathL05Test {
 
     @Test
     void normalVerdict_passTerminal_withRealPhaseTimelineFrozen() throws Exception {
-        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, 0, Arrays.asList(5f, 5f, 5f)));
+        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, Collections.singletonList(stableReading(5f))));
 
         BatchResult accepted = triggerZeroCheck();
         assertEquals(BatchResult.Status.ACCEPTED, accepted.getStatus());
@@ -247,8 +305,9 @@ class QcmVerdictPathL05Test {
                 phases.stream().map(p -> p.phaseCode).collect(Collectors.toList()));
         assertBudget(byCode.get("prepare"), 5);
         assertBudget(byCode.get("setup"), 7);
-        assertBudget(byCode.get("check"), 30);
-        assertBudget(byCode.get("calibration"), 5);
+        // check=稳定上界430+宽限60+余量30；calibration=校准0+复测上界250+宽限60+余量5（buildCtx 合规参数形态）
+        assertBudget(byCode.get("check"), 520);
+        assertBudget(byCode.get("calibration"), 315);
         // PASS 直通：calibration 相位未进入（无时间戳）；其余相位有时间戳（相位时序真实推进）
         assertNull(byCode.get("calibration").startTime, "未触发自动校准时 calibration 相位不应有时间戳");
         for (String started : new String[]{"prepare", "setup", "check", "recovery"}) {
@@ -273,8 +332,8 @@ class QcmVerdictPathL05Test {
 
     @Test
     void driftBoundary_standardBetweenLimits_triggersAutoCalibrationThenPass() throws Exception {
-        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, 0,
-                Arrays.asList(15f, 15f, 15f, 1f, 1f, 1f)));
+        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD,
+                Arrays.asList(stableReading(15f), stableReading(1f))));
 
         triggerZeroCheck();
         ExecutorResultBase flowResult = lastFuture().get(10, TimeUnit.SECONDS);
@@ -306,8 +365,8 @@ class QcmVerdictPathL05Test {
 
     @Test
     void driftBoundary_lowDriftPolicy_calibratesInsideStandardPassZone() throws Exception {
-        ctxRef.set(new ComposerContextRef(CalibrationPolicy.CALIBRATE_LOW_DRIFT, 0,
-                Arrays.asList(5f, 5f, 5f, 2f, 2f, 2f)));
+        ctxRef.set(new ComposerContextRef(CalibrationPolicy.CALIBRATE_LOW_DRIFT,
+                Arrays.asList(stableReading(5f), stableReading(2f))));
 
         triggerZeroCheck();
         ExecutorResultBase flowResult = lastFuture().get(10, TimeUnit.SECONDS);
@@ -335,21 +394,25 @@ class QcmVerdictPathL05Test {
 
     @Test
     void analyzerReadFailure_failedTerminal_withPhaseTimelineAndRecovery() throws Exception {
-        // 不注入读值序列：真实读路径命中 mock 设备「属性映射非 AttributeBase」= 离线读故障
-        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, 0, null));
+        // 注入与真实链路同型的取数失败（MinuteStatSourceException：设备/属性/窗口/原因齐备），
+        // 走 flow 异常转换 → isException 结果通道，相位时序与恢复链照常推进
+        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, null,
+                new MinuteStatSourceException("analyzer-so2", "so2", READING_MINUTE, 5,
+                        new IllegalStateException("存储不可达")), null));
 
         triggerZeroCheck();
         ExecutorResultBase flowResult = lastFuture().get(10, TimeUnit.SECONDS);
         assertTrue(flowResult.isException(), "读故障应转异常结果");
-        assertTrue(flowResult.getErrorMessage().contains("无 so2 属性"),
-                "应保留生产读故障定位信息: " + flowResult.getErrorMessage());
+        assertTrue(flowResult.getErrorMessage().contains("分钟数据查询失败")
+                        && flowResult.getErrorMessage().contains("analyzer-so2"),
+                "应保留数据源故障定位信息: " + flowResult.getErrorMessage());
 
         QcmRecord terminal = singleTerminalRecord(2);
         assertEquals(ExecutionStatusEnum.FAILED.getCode().intValue(), terminal.getExecutionStatus());
         // isException 结果通道的评定=errorMessage 原文（「校准任务过程异常」前缀属 exceptionally 通道，此处不适用）
-        assertTrue(terminal.getResultEvaluation().contains("分析仪 analyzer-so2"),
+        assertTrue(terminal.getResultEvaluation().contains("分钟数据查询失败"),
                 terminal.getResultEvaluation());
-        assertTrue(terminal.getResultEvaluation().contains("无 so2 属性"),
+        assertTrue(terminal.getResultEvaluation().contains("analyzer-so2"),
                 "失败原因应可定位到设备读故障: " + terminal.getResultEvaluation());
 
         // 相位时间线留痕：已推进的相位带时间戳，校准未进入，恢复相位已执行（断连后设备收尾）
@@ -372,8 +435,10 @@ class QcmVerdictPathL05Test {
 
     @Test
     void concurrentPlans_secondRejectedWhileFirstPhaseTimelineRuns() throws Exception {
-        // 稳定等待=1s：真实调度等待作时间墙——B 在 A 相位推进窗口内触发，无 sleep
-        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, 1, Arrays.asList(5f, 5f, 5f)));
+        // 取数挂起门作确定性时间墙：A 挂在检查相位等读数（命令延迟归零，链路同步推进到门即停），
+        // B 在窗口内触发必撞互斥闸，无 sleep
+        CompletableFuture<StableReading> gate = new CompletableFuture<>();
+        ctxRef.set(new ComposerContextRef(CalibrationPolicy.STANDARD, null, null, gate));
 
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
@@ -396,7 +461,8 @@ class QcmVerdictPathL05Test {
                     batchB.get(0).getExecutionStatus());
             assertEquals("EXECUTOR_BUSY_CONFLICT", batchB.get(0).getFailureReason());
 
-            // A 走完全部相位正常收敛：SUCCESS + 相位时间线完整 + 句柄清账
+            // 放行 A 的取数门：走完全部相位正常收敛（SUCCESS + 相位时间线完整 + 句柄清账）
+            gate.complete(stableReading(5f));
             lastFuture().get(15, TimeUnit.SECONDS);
             ArgumentCaptor<QcmRecord> updateCaptor = ArgumentCaptor.forClass(QcmRecord.class);
             verify(recordService, times(3)).updateQcmRecord(updateCaptor.capture());
@@ -423,6 +489,12 @@ class QcmVerdictPathL05Test {
                 .qcType("zero_check")
                 .instruments(Collections.singletonList("SO2"))
                 .build();
+    }
+
+    /** 预设稳定读数：STABLE 轨迹（判定与台账断言只消费 valuePpb，分钟/轨迹随结果落值）。 */
+    private static StableReading stableReading(float valuePpb) {
+        return new StableReading(valuePpb, READING_MINUTE, new StabilityTrace(
+                StabilityTrace.Outcome.STABLE, Duration.ZERO, Collections.emptyList(), 1));
     }
 
     private CompletableFuture<ExecutorResultBase> lastFuture() {
@@ -521,11 +593,14 @@ class QcmVerdictPathL05Test {
     }
 
     /**
-     * 反射构建 ComposerContext（镜像 composer 仓 TestableFlowContext 模式，跳过 Builder 的
-     * EcatCore 依赖）：时长参数归零（delayAsync seconds<=0 直通=秒级执行），策略/稳定等待按用例注入。
+     * 反射构建 ComposerContext（镜像 composer 仓测试装配模式，跳过 Builder 的 EcatCore 依赖）：
+     * 命令类时长参数归零（delayAsync seconds<=0 直通=秒级执行），稳定度/复测段参数取合规下限
+     * （主段 430 ≥ 5×60+60+10+60、复测段 250 ≥ 2×60+60+10+60，均取等号），策略按用例注入，
+     * 校准模式恒 CALIBRATE_IF_NEEDED（自动校准路径在被测面内）。取数不依赖 ctx 的解析器——
+     * collectStableReading 已被替身覆写。
      * Objenesis 跳过全部构造器（与序列化式构造等价），字段初始化器不执行，下方逐字段回填补缺。
      */
-    private ComposerContext buildCtx(CalibrationPolicy policy, int stableTimeSeconds) {
+    private ComposerContext buildCtx(CalibrationPolicy policy) {
         ComposerContext ctx = new ObjenesisStd().newInstance(ComposerContext.class);
 
         setField(ctx, "calibrator", calibrator);
@@ -534,9 +609,14 @@ class QcmVerdictPathL05Test {
         setField(ctx, "valveMap", new HashMap<>());
         setField(ctx, "targetGas", GAS);
         setField(ctx, "missingDevices", EnumSet.noneOf(MissingDevice.class));
-        setField(ctx, "stableTimeSeconds", stableTimeSeconds);
-        setField(ctx, "sampleCount", 3);
-        setField(ctx, "sampleIntervalSeconds", 0);
+        setField(ctx, "stableMaxWaitSeconds", 430);
+        setField(ctx, "stableWindowSize", 5);
+        setField(ctx, "stableThresholdPpb", 1.0f);
+        setField(ctx, "verificationMaxWaitSeconds", 250);
+        setField(ctx, "verificationWindowSize", 2);
+        setField(ctx, "minuteDataPollSeconds", 5);
+        setField(ctx, "minuteDataGraceSeconds", 60);
+        setField(ctx, "calibrationMode", CalibrationMode.CALIBRATE_IF_NEEDED);
         setField(ctx, "spanConcentrationPpb", 400.0f);
         setField(ctx, "rangePpb", 500.0f);
         setField(ctx, "spanCheckPassLimitPercent", 5.0f);
@@ -560,9 +640,6 @@ class QcmVerdictPathL05Test {
         setField(ctx, "zeroCheckCalibLimitPpb", 25.0f);
         setField(ctx, "calibrationTimeSeconds", 0);
         setField(ctx, "flowRateLpm", 4.0f);
-        setField(ctx, "verificationStableTimeSeconds", 0);
-        setField(ctx, "verificationSampleCount", 3);
-        setField(ctx, "staleDataThresholdSeconds", 120);
         return ctx;
     }
 

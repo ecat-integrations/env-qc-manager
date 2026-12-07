@@ -15,6 +15,8 @@ import java.util.Arrays;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -243,5 +245,34 @@ class SameDaySuppressionJudgeTest {
     void emptyCandidateListNotSuppressing() {
         stubActives();
         assertEquals(Optional.empty(), judge.suppressedBy(dailySpanSo2Low()));
+    }
+
+    // ---------- 只检查类型按族压制：族归属取类型枚举单一定义（含只检查类型） ----------
+
+    @Test
+    void lowZeroCheckOnly_suppressedByHighZeroCheck() {
+        // 只检查零点与既有零点核查证据价值同源：同族高优先级当日有触发点即让位
+        stubActives(plan(30, "周核查-SO2-零点", "zero_check", "HIGH",
+                "[\"SO2\"]", "DAILY", "{\"hour\":2,\"minute\":45}"));
+        assertTrue(judge.suppressedBy(
+                plan(4, "日常-SO2-零点只检查", "zero_check_only", "LOW", "[\"SO2\"]", "DAILY", "{\"hour\":3,\"minute\":45}"))
+                .isPresent());
+        // 多仪器零点只检查同属零点族（其 HIGH 对应物为多仪器零点检查及校准）
+        assertTrue(judge.suppressedBy(
+                plan(5, "日常-SO2-多仪器零点只检查", "multi_zero_check_only", "LOW", "[\"SO2\"]", "DAILY", "{\"hour\":3,\"minute\":45}"))
+                .isPresent());
+    }
+
+    @Test
+    void lowSpanCheckOnly_suppressedByHighSpanCheck_andNotByZero() {
+        stubActives(plan(31, "周核查-SO2-跨度", "span_check", "HIGH",
+                "[\"SO2\"]", "DAILY", "{\"hour\":2,\"minute\":45}"));
+        assertTrue(judge.suppressedBy(
+                plan(6, "日常-SO2-跨度只检查", "span_check_only", "LOW", "[\"SO2\"]", "DAILY", "{\"hour\":3,\"minute\":45}"))
+                .isPresent());
+        // 跨族不压：零点只检查的核查工作未被跨度高优先级覆盖
+        assertFalse(judge.suppressedBy(
+                plan(7, "日常-SO2-零点只检查", "zero_check_only", "LOW", "[\"SO2\"]", "DAILY", "{\"hour\":3,\"minute\":45}"))
+                .isPresent(), "跨族不压");
     }
 }

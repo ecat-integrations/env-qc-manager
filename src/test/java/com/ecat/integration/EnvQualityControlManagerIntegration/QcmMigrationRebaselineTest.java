@@ -8,17 +8,17 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * V4.0.0 pre-release 重基线守卫：迁移目录只保留终态建库脚本，
+ * 重基线守卫：迁移目录保留终态建库脚本 + 白名单增量文件，
  * 终态列直接随 CREATE TABLE 建立，旧通道清理不得进入新空库路径。
  */
 class QcmMigrationRebaselineTest {
@@ -26,15 +26,18 @@ class QcmMigrationRebaselineTest {
     private static final Path MIGRATION_DIR =
         Paths.get("src/main/resources/db/migration-qcm");
     private static final Path SQL = MIGRATION_DIR.resolve("V4.0.0__init.sql");
+    private static final Set<String> INCREMENTAL_WHITELIST =
+        Collections.singleton("V4.1.0__qcm_minute_reading_coeffs_span_drift.sql");
 
     @Test
-    void migrationDirectoryKeepsOnlyTerminalBaseline() throws IOException {
+    void migrationDirectoryKeepsBaselinePlusWhitelistedIncrements() throws IOException {
         try (Stream<Path> files = Files.list(MIGRATION_DIR)) {
-            List<String> names = files.map(Path::getFileName)
-                .map(Path::toString)
-                .sorted()
-                .collect(Collectors.toList());
-            assertEquals(Collections.singletonList("V4.0.0__init.sql"), names);
+            List<String> names = files.map(Path::getFileName).map(Path::toString)
+                    .sorted().collect(Collectors.toList());
+            assertTrue(names.contains("V4.0.0__init.sql"), "终态建库脚本必须在场");
+            for (String n : names) {
+                assertTrue("V4.0.0__init.sql".equals(n) || INCREMENTAL_WHITELIST.contains(n), "未登记的迁移文件: " + n);
+            }
         }
     }
 

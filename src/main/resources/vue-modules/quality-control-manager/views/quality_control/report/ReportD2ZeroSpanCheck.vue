@@ -18,7 +18,7 @@
         <td>标气来源及编号</td>
         <td colspan="2">{{ reportData.instrument_info.gas_source + " " + reportData.instrument_info.gas_no }}</td>
         <td>标气浓度</td>
-        <td colspan="2">{{ reportData.instrument_info.gas_concentration }}</td>
+        <td colspan="2">{{ formatReportValue(reportData.instrument_info, 'gas_concentration') }}</td>
       </tr>
       <tr>
         <td>使用满量程</td>
@@ -42,19 +42,32 @@
         <td>{{ point.point_name }}</td>
         <td>{{ point.start_time }}</td>
         <td>{{ point.end_time }}</td>
-        <td>{{ point.standard_concentration }}</td>
-        <td>{{ point.display_value }}</td>
-        <td>{{ point.calibration_value }}</td>
+        <td>{{ formatReportValue(point, 'standard_concentration') }}</td>
+        <td>
+          {{ formatReportValue(point, 'display_value') }}
+          <div v-if="minuteClock(point.display_value_minute)" class="report-minute-note">{{ minuteClock(point.display_value_minute) }}</div>
+        </td>
+        <td>
+          {{ formatReportValue(point, 'calibration_value') }}
+          <div v-if="minuteClock(point.calibration_value_minute)" class="report-minute-note">{{ minuteClock(point.calibration_value_minute) }}</div>
+        </td>
+      </tr>
+
+      <!-- 零点漂移取值说明行（后端 span_zero_note：配对/人工/历史口径说明，多行以 \n 连接，无说明时后端写空串） -->
+      <tr v-if="reportData.span_zero_note">
+        <td colspan="6">
+          说明：<template v-for="(line, i) in spanZeroNoteLines" :key="i">{{ line }}<br v-if="i < spanZeroNoteLines.length - 1" /></template>
+        </td>
       </tr>
 
       <!-- 漂移部分 -->
       <tr>
         <td>零点漂移</td>
-        <td colspan="5">{{reportData.zero_drift_result}}</td>
+        <td colspan="5">{{ formatReportValue(reportData, 'zero_drift_result') }}</td>
       </tr>
       <tr>
         <td>跨度漂移(%)</td>
-        <td colspan="5">{{reportData.span_80_drift_result}}</td>
+        <td colspan="5">{{ formatReportValue(reportData, 'span_80_drift_result') }}</td>
       </tr>
 
       <!-- 关键参数部分：正常范围占 2 列，便于长文案与后续列排版 -->
@@ -96,6 +109,7 @@
 <script setup>
 import { computed, defineProps } from 'vue';
 import { formatReportRemarkDisplay } from './formatReportRemarkDisplay.js';
+import { formatReportValue, minuteClock } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {
@@ -111,9 +125,18 @@ const props = defineProps({
 });
 
 const reportRemarkDisplay = computed(() => formatReportRemarkDisplay(props.reportData && props.reportData.remark));
+
+// 说明行按 \n 拆行渲染：说明串由后端以 \n 连接多行，直接插值会把换行折叠成一行
+const spanZeroNoteLines = computed(() => String((props.reportData && props.reportData.span_zero_note) || '').split('\n'));
 </script>
 
 <style scoped>
+/* 读数取值分钟小字：读数单元格下方 HH:mm（按串自带偏移的本地时间），无分钟不渲染 */
+.report-minute-note {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
+}
 tr {
   height: 40px;
 }

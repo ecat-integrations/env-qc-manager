@@ -149,6 +149,28 @@ public class SdkExecutionResult {
 
         /** 相关系数（多点/精密度） */
         BigDecimal correlation;
+
+        /** 设备校准系数快照（分析仪自身的斜率/截距，非拟合结果；无快照的存量记录为 null，不给空列表冒充「有」） */
+        List<SdkDeviceCoefficient> deviceCoefficients;
+
+        /** 所用零点漂移（ppb，完成时冻结；未扣零点或存量记录为 null） */
+        BigDecimal zeroResponsePpb;
+
+        /** 跨度漂移公式：SPAN_MINUS_ZERO（减零点漂移）/ SPAN_ONLY（不减）；空=历史口径（存量记录）。
+         * 取值集封闭但按 String 承载：SDK 面只增不改（换枚举=新增 API 面且破坏既有消费方反序列化），
+         * 词汇与 composer 侧字符串常量同源，两侧升级解耦。 */
+        String driftFormula;
+
+        /** 系统配对的零点记录 id（人工录入或存量记录为 null；配对零点记录此后被删也不影响本快照） */
+        Long zeroRecordId;
+
+        /** 取值分钟（判定读数所在的 ADM 分钟均值时标，完成时同事务冻结；旧记录为 null） */
+        Instant deviceValueMinute;
+
+        /** 稳定结论：STABLE=稳定取值 / TIMEOUT=超时取值（同稳定度评估轨迹 outcome 词汇，完成时冻结入列；旧记录为 null）。
+         * 取值集封闭但按 String 承载：SDK 面只增不改（换枚举=新增 API 面且破坏既有消费方反序列化），
+         * 词汇与 composer 侧轨迹 outcome 字符串常量同源。 */
+        String stabilityOutcome;
     }
 
     /** 工况层关键参数（qcm_record_key_param 行）；unit 可 null（快照行可能把单位并入 value 呈现）。 */

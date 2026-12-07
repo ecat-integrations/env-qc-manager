@@ -5,12 +5,17 @@ import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.Device.DeviceRegistry;
 import com.ecat.core.EcatCore;
 import com.ecat.core.Integration.IntegrationRegistry;
+import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EcatCoreRuoyiIntegration.EcatCoreRuoyiIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.GenPrecisionReport;
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.ZoneId;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
@@ -76,6 +82,42 @@ class GenPrecisionReportTest {
 
         // 创建 ReportGenerator 实例
         reportGenerator = new ReportGenerator(mockEcatCore);
+    }
+
+    /** 分钟键用例会把平台时区切到 Asia/Shanghai，用完还原（不污染同类其它用例）。 */
+    @AfterEach
+    void restorePlatformZone() {
+        DateTimeUtils.setZone(ZoneId.systemDefault());
+    }
+
+    @Test
+    void responses_minuteListAligned() {
+        DateTimeUtils.setZone(ZoneId.of("Asia/Shanghai"));
+        // 精密度连测 3 轮各带取值分钟，仅第 2 轮超时（00:15Z = 08:15）；等待秒数取 params 未覆盖时的默认 1280
+        QcmRecord record = createPrecisionCheckRecord("1");
+        record.setResultEvaluation(null);
+        record.setExecutionLog("{"
+                + "\"precision\":1.25,"
+                + "\"mean\":79.89,"
+                + "\"standardDeviation\":0.998,"
+                + "\"devicesStdGas\":80.0,"
+                + "\"checkRsd20Max\":2.0,"
+                + "\"deviceValues\":[79.5,80.2,79.8],"
+                + "\"isPass\":true,"
+                + "\"deviceValueMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
+                + "\"stabilities\":["
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},"
+                + "{\"outcome\":\"TIMEOUT\",\"elapsedSeconds\":1285,\"bucketsSeen\":257,\"evaluations\":[]},"
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":129,\"bucketsSeen\":26,\"evaluations\":[]}"
+                + "]"
+                + "}");
+        GenPrecisionReport gen = new GenPrecisionReport(mockEcatCore, record);
+        Map<String, Object> c = gen.getReport().getReportData();
+        assertEquals(Arrays.asList("2026-12-07T08:05:00+08:00", "2026-12-07T08:15:00+08:00",
+                "2026-12-07T08:25:00+08:00"), c.get("instrument_responses_minute"));
+        assertEquals(((List<?>) c.get("instrument_responses_num")).size(),
+                ((List<?>) c.get("instrument_responses_minute")).size());
+        assertEquals("读数 2：等待 1280 秒未达稳定，取 08:15 均值", c.get("remark"));
     }
 
     @Test
@@ -284,6 +326,96 @@ class GenPrecisionReportTest {
         Object rsdObj = reportData.get("relative_standard_deviation");
         assertTrue(String.valueOf(rsdObj).contains("%"));
         assertEquals(1.25f, parsePercentCell(String.valueOf(rsdObj)), 0.01);
+    }
+
+    @Test
+    void precisionReport_machineKeys_unitArrayPerCell() {
+        // 实读生成器：6 格同源——devicesStdGasFromMetrics 非空 → 每格 = 设备标气浓度（气体展示单位）；
+        // 期望由夹具源值独立复算：400 ppb → "400 ppb"/400.000；rsd 0.8155 → 平局取偶 0.816
+        QcmRecord record = createPrecisionCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"precision\":0.8155,"
+                + "\"devicesStdGas\":400.0,"
+                + "\"deviceValues\":[400.4,399.6,400.2,399.8,400.1,399.9],"
+                + "\"isPass\":true"
+                + "}");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        List<BigDecimal> nums = (List<BigDecimal>) c.get("gas_concentrations_input_num");
+        List<String> units = (List<String>) c.get("gas_concentrations_input_unit");
+        List<String> displays = (List<String>) c.get("gas_concentrations_input");
+        assertEquals(6, nums.size());
+        assertEquals(6, units.size());
+        assertEquals(6, displays.size());
+        for (int i = 0; i < 6; i++) {                                                 // 6 格全部 = 设备标气浓度 400 ppb
+            assertEquals(new BigDecimal("400.000"), nums.get(i), "格 " + i);
+            assertEquals("ppb", units.get(i), "格 " + i);
+            assertEquals("400 ppb", displays.get(i), "格 " + i);
+        }
+        assertEquals(new BigDecimal("0.816"), c.get("relative_standard_deviation_num"));
+        assertEquals("%", c.get("relative_standard_deviation_unit"));
+        assertEquals("0.816 %", c.get("relative_standard_deviation"));
+    }
+
+    @Test
+    void precisionReport_archiveStdGasCells_unitFromDisplayWord() {
+        // devicesStdGasFromMetrics=null（指标缺标气浓度）→ 6 格 = 档案浓度（受理定格对），
+        // _unit 各元素取展示串所用单位（档案 ppb → ppb）；rsd 缺失 → _num null、单位 % 照常
+        QcmRecord record = createPrecisionCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"deviceValues\":[400.4,399.6,400.2,399.8,400.1,399.9],"
+                + "\"isPass\":true"
+                + "}");
+        record.setGasConcentration(new BigDecimal("400"));
+        record.setGasConcentrationUnit("ppb");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        List<BigDecimal> nums = (List<BigDecimal>) c.get("gas_concentrations_input_num");
+        List<String> units = (List<String>) c.get("gas_concentrations_input_unit");
+        for (int i = 0; i < 6; i++) {
+            assertEquals(new BigDecimal("400.000"), nums.get(i), "格 " + i);
+            assertEquals("ppb", units.get(i), "格 " + i);
+        }
+        assertNull(c.get("relative_standard_deviation_num"));
+        assertEquals("%", c.get("relative_standard_deviation_unit"));
+        assertEquals("", c.get("relative_standard_deviation"));
+    }
+
+    @Test
+    void precisionReport_emptyResponses_threeEmptyLists() {
+        // 整表为空 → 三键皆空数组
+        QcmRecord record = createPrecisionCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"precision\":0.8155,"
+                + "\"devicesStdGas\":400.0,"
+                + "\"isPass\":true"
+                + "}");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        assertEquals(Collections.emptyList(), c.get("instrument_responses"));
+        assertEquals(Collections.emptyList(), c.get("instrument_responses_num"));
+        assertEquals(Collections.emptyList(), c.get("instrument_responses_unit"));
     }
 
     // ==================== 辅助方法 ====================

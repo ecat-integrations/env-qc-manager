@@ -40,6 +40,7 @@ public final class PlanRequestAssembler {
                 .flowRateLpm(plan.getFlowRateLpm())
                 .durationOverrides(parseDurationOverrides(plan.getDurationOverrides()))
                 .calibrationPolicy(plan.getCalibrationPolicy())
+                .zeroResponseManualPpb(plan.getZeroResponseManualPpb())
                 .planSnapshotJson(buildSnapshotJson(plan))
                 .build();
     }
@@ -98,11 +99,13 @@ public final class PlanRequestAssembler {
         return percents;
     }
 
-    /** 触发时计划配置快照（名称/类型/仪器/参数摘要，FR-04-09 计划删除后溯源）。 */
+    /** 触发时计划配置快照（名称/类型/仪器/参数摘要/取数来源/时长覆盖，FR-04-09 计划删除后溯源）。 */
     static String buildSnapshotJson(QcmPlan plan) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("planName", plan.getPlanName());
         snapshot.put("qcType", plan.getQcType());
+        // 取数来源代次标记：本批计划行由 ADM 分钟统计「稳定即停」取数，区别于旧瞬时采样快照
+        snapshot.put("readingSource", "adm-minute-stat");
         ArrayNode instruments = snapshot.putArray("instruments");
         for (String instrument : parseInstruments(plan)) {
             instruments.add(instrument);
@@ -114,6 +117,10 @@ public final class PlanRequestAssembler {
         BigDecimal flow = plan.getFlowRateLpm();
         if (flow != null) {
             snapshot.put("flowRateLpm", flow);
+        }
+        JsonNode overrides = parseJson(plan.getDurationOverrides(), "duration_overrides");
+        if (overrides != null) {
+            snapshot.set("durationOverrides", overrides);
         }
         return snapshot.toString();
     }

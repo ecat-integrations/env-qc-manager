@@ -42,15 +42,15 @@ public class QcmCustomController {
     @Log(title = "质控管理", businessType = BusinessType.OTHER)
     @PostMapping("/audit_span_check")
     public AjaxResult executeAuditCheck(@Validated @RequestBody AuditSpanCheckDto queryParams) {
-        boolean isSuccess = qcmCustomService.executeCustomAuditCheck(
-                queryParams.getGas(), queryParams.getGenGasTime(), queryParams.getReadDataCount(),
-                queryParams.getReadDataSpan(), queryParams.getGenGasConc(),
+        // null=受理成功；非 null=拒绝/失败原因原样透出（共享校验器的拒绝同步返回、不落记录）
+        String rejectMessage = qcmCustomService.executeCustomAuditCheck(
+                queryParams.getGas(), queryParams.getGenGasTime(), queryParams.getStableWindowSize(),
+                queryParams.getGenGasConc(),
                 queryParams.getStdGasInPortName(), queryParams.getTargetFlowLpm());
-        if (isSuccess) {
-            return AjaxResult.success("", isSuccess);
-        } else {
-            return AjaxResult.error("执行失败", isSuccess);
+        if (rejectMessage == null) {
+            return AjaxResult.success("", true);
         }
+        return AjaxResult.error(rejectMessage);
     }
 
     /**

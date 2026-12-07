@@ -190,13 +190,14 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
         }
         QualityControlTypeEnum qcEnum = enumByName(dto.getQcType());
         List<String> instruments = dto.getInstruments();
-        // multi_zero_check 开多仪器预估（G5：1~4 台，与 PlanParamValidator 多仪器白名单同口径）；
-        // 其余类型保持单仪器 API 语义
-        boolean multiZero = qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK;
+        // 多仪器零点类型（检查及校准 / 只检查）开多仪器预估（1~4 台，与 PlanParamValidator
+        // 多仪器白名单同口径）；其余类型保持单仪器 API 语义
+        boolean multiZero = qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK
+                || qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY;
         if (instruments == null || instruments.isEmpty()
                 || (!multiZero && instruments.size() != 1)
                 || (multiZero && instruments.size() > 4)) {
-            throw new IllegalArgumentException(multiZero ? "multi_zero_check 预估必须指定 1~4 台仪器" : "预估必须指定 1 台仪器");
+            throw new IllegalArgumentException(multiZero ? "多仪器零点类型预估必须指定 1~4 台仪器" : "预估必须指定 1 台仪器");
         }
         // 与执行同一条 flowParams 组装路径（FR-01-32 预估=实际，禁止双源）
         QcExecutionRequest req = QcExecutionRequest.builder()
@@ -209,7 +210,7 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
                 .build();
         Map<String, Object> flowParams = QcmExecutionOrchestrator.buildFlowParams(req, qcEnum);
         EnvCalibrationComposerIntegration composer = (EnvCalibrationComposerIntegration) composer();
-        // MULTI_ZERO_CHECK 下 gas 单参不参与设备解析（composer 契约：构线走 flowParams.instruments），
+        // 多仪器零点类型下 gas 单参不参与设备解析（composer 契约：构线走 flowParams.instruments），
         // 取首气仅是签名占位；其余类型 gas 定位气路设备
         String gas = LogicDeviceBindingIds.composerGasKeyFromParameterName(instruments.get(0));
         List<PhaseInfo> phases = composer.estimatePhases(
@@ -258,10 +259,13 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
             }
             return points;
         }
-        if (QualityControlTypeEnum.ZERO_CHECK.getCode().equals(code)) {
+        // 零点/跨度分支只认单气两对类型，不走 isZeroFamily()/isSpanFamily()：族方法含多仪器
+        // 零点两类型（码 7/10），而多仪器行预估无单点语义（零点浓度表不适配多气行，走下方空表
+        // 路径），按族判断会给既有 multi 类型凭空多出一条 0 ppb 点位
+        if (qcEnum == QualityControlTypeEnum.ZERO_CHECK || qcEnum == QualityControlTypeEnum.ZERO_CHECK_ONLY) {
             return Collections.singletonList(toPointEstimate(0.0d, 0.0d, co));
         }
-        if (QualityControlTypeEnum.SPAN_CHECK.getCode().equals(code)) {
+        if (qcEnum == QualityControlTypeEnum.SPAN_CHECK || qcEnum == QualityControlTypeEnum.SPAN_CHECK_ONLY) {
             // 绝对标气浓度无百分语义（percent=null）；值已由 buildFlowParams 归一（用户值或默认）
             float spanPpb = (Float) flowParams.get("spanConcentrationPpb");
             return Collections.singletonList(toPointEstimate(null, spanPpb, co));
@@ -344,6 +348,8 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
         // 未提供即落 NULL 列（NULL=STANDARD / NULL=NONE 的缺省语义由列承载，不落空串）
         plan.setCalibrationPolicy(blankToNull(dto.getCalibrationPolicy()));
         plan.setSameDayPriority(blankToNull(dto.getSameDayPriority()));
+        // 人工录入零点漂移原样落列（可空；编辑清空经 updateAll 全量覆盖落 NULL）
+        plan.setZeroResponseManualPpb(dto.getZeroResponseManualPpb());
         plan.setPlanStartTime(parseOrNull(dto.getPlanStartTime()));
         plan.setPlanEndTime(parseOrNull(dto.getPlanEndTime()));
         return plan;

@@ -23,6 +23,16 @@ public interface IQcmRecordService
     QcmRecord selectQcmRecordById(Long id);
 
     /**
+     * 记录详情读出（详情弹窗族专用）：与 {@link #selectQcmRecordById} 同源取数，仅在返回前对
+     * execution_log 浓度类指标做读出展示修约。SDK 与报告生成链继续走原值方法——判定证据与
+     * 外部契约不修约，塑形只属于给人看的详情面。
+     *
+     * @param id 质控记录主键
+     * @return 质控记录（execution_log 已按展示口径塑形；落库原串不动）
+     */
+    QcmRecord selectQcmRecordDetailById(Long id);
+
+    /**
      * 查询质控记录列表
      *
      * @param qcmRecord 质控记录

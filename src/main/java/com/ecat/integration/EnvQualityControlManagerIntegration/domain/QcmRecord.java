@@ -105,6 +105,37 @@ public class QcmRecord {
     /** 相关系数（多点/精密度，完成时冻结） */
     private BigDecimal correlation;
 
+    // ===== 跨度漂移溯源与设备系数（完成时成组冻结，updateResultSnapshot 写入；
+    // driftFormula 为空=未产生判定事实（失败/被停/非跨度族），五列溯源随之全 NULL，不 0 化冒充） =====
+
+    /** 设备校准系数快照 JSON（分析仪自身的斜率/截距，非拟合结果；键缺失或空列表落 NULL；jsonb 列沿 recordSnapshot 先例 String 直传） */
+    private String deviceCoeffs;
+
+    /** 跨度漂移所减零点漂移的来源零点记录 id（系统配对）；人工录入时为空 */
+    private Long zeroRecordId;
+
+    /** 所用零点漂移（ppb，快照；零点记录被删也不丢） */
+    private BigDecimal zeroResponsePpb;
+
+    /** 零点漂移的取值分钟（窗口起点）；人工录入时为空 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private Instant zeroResponseMinute;
+
+    /** 零点漂移来源：PAIRED（系统配对）/ MANUAL（人工录入） */
+    private String zeroResponseSource;
+
+    /** 跨度漂移公式：SPAN_MINUS_ZERO（减零点漂移）/ SPAN_ONLY（不减）；空=历史口径 */
+    private String driftFormula;
+
+    // ===== 判定读数取值溯源（完成时同事务冻结，updateResultSnapshot 写入；存量记录为空不回填）=====
+
+    /** 判定读数的取值分钟（ADM 分钟桶窗口起点）；存量记录为空 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private Instant deviceValueMinute;
+
+    /** 判定读数的稳定结论：STABLE（稳定即停）/ TIMEOUT（到最长等待仍未稳定，取最后一条）；完成时冻结 */
+    private String stabilityOutcome;
+
     // ===== §4.0 快照层（完成时冻结当时值，读时零关联）=====
 
     /** 满量程（完成时冻结当时值） */

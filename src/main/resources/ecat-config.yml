@@ -24,7 +24,7 @@ dependencies:
   # 拓扑排序把 composer 排在前、类加载器按依赖层级挂载——漏声明即 qcm 先加载触发 CNFE
   - artifactId: integration-env-calibration-composer
     groupId: com.ecat
-    version: ^4.0.0
+    version: ^5.0.0
   # qcm 引用 ADM 数据 SDK（AirDeviceDataSdk 读 stat 聚合），同样必须声明依赖让 core
   # 拓扑排序把 ADM 排在前、类加载器按依赖层级挂载
   - artifactId: integration-env-air-device-manager

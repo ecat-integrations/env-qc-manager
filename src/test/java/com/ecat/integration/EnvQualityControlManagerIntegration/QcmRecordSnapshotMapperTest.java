@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QcmRecordSnapshotMapperTest {
 
     private static final Path SQL = Paths.get("src/main/resources/db/migration-qcm/V4.0.0__init.sql");
+    private static final Path INC_SQL =
+        Paths.get("src/main/resources/db/migration-qcm/V4.1.0__qcm_minute_reading_coeffs_span_drift.sql");
     private static final Path RECORD_XML =
         Paths.get("src/main/resources/mapper/quality_control/QcmRecordMapper.xml");
 
@@ -55,6 +58,18 @@ class QcmRecordSnapshotMapperTest {
             .collect(Collectors.toList());
     }
 
+    /** 增量列：解析增量迁移的 ADD COLUMN &lt;col&gt;（P5 在同一文件追加的列自动纳入对账，无须再改本测试）。 */
+    private List<String> incrementalColumns(String table) throws Exception {
+        String sql = new String(Files.readAllBytes(INC_SQL), StandardCharsets.UTF_8);
+        Matcher m = Pattern.compile("ALTER TABLE " + table + " ADD COLUMN (IF NOT EXISTS )?([a-z_]+)",
+            Pattern.CASE_INSENSITIVE).matcher(sql);
+        List<String> out = new ArrayList<>();
+        while (m.find()) {
+            out.add(m.group(2));
+        }
+        return out;
+    }
+
     private Set<String> fieldNames(Class<?> clazz, Set<String> exclude) {
         return Arrays.stream(clazz.getDeclaredFields())
             .map(Field::getName)
@@ -64,8 +79,10 @@ class QcmRecordSnapshotMapperTest {
 
     @Test
     void qcmRecordFieldsMatchDdlColumns() throws Exception {
-        List<String> columns = ddlColumns("qcm_record");
-        assertEquals(39, columns.size(), "qcm_record DDL 列数（21 原有 + 18 新增，含 gas_concentration_unit），实际: " + columns);
+        // 对账口径 = init DDL ∪ 增量迁移的 ADD COLUMN（列真相源随代次演进，init 不改写）
+        List<String> columns = new ArrayList<>(ddlColumns("qcm_record"));
+        columns.addAll(incrementalColumns("qcm_record"));
+        assertEquals(47, columns.size(), "qcm_record 列数（39 原有 + 6 零点漂移/系数 + 取值分钟 + 稳定结论），实际: " + columns);
         Set<String> dbFields = fieldNames(QcmRecord.class, RECORD_NON_DB_FIELDS);
         // 列名 snake_case → camelCase 后与字段名对账（Java 8：手写循环，不用 Java 9+ replaceAll(Function)）
         Set<String> colCamel = new java.util.HashSet<>();
@@ -118,7 +135,8 @@ class QcmRecordSnapshotMapperTest {
         }
         Set<String> props = fieldNames(QcmRecord.class, RECORD_NON_DB_FIELDS);
 
-        // §4.0 快照全集：判定标量（含激活三列）+ 快照层 + flow 排障关联 + 审计。
+        // §4.0 快照全集：判定标量（含激活三列）+ 快照层 + flow 排障关联 + 审计 + 跨度漂移溯源与设备系数六列（成组冻结）
+        // + 取值分钟与稳定结论两列（判定读数溯源，完成时同事务冻结）。
         // gas 四列不在内：一本账（2026-09-18）受理时定格，完成冻结不得覆写受理值
         Set<String> expected = new java.util.HashSet<>(Arrays.asList(
             "standard_value", "monitoring_data", "calculated_value",
@@ -126,7 +144,10 @@ class QcmRecordSnapshotMapperTest {
             "slope", "intercept", "correlation",
             "full_scale", "instrument_name", "instrument_no",
             "sampling_start_time", "sampling_end_time",
-            "flow_type", "flow_execution_ref", "update_time", "updated_by"));
+            "flow_type", "flow_execution_ref", "update_time", "updated_by",
+            "device_coeffs", "zero_record_id", "zero_response_ppb", "zero_response_minute",
+            "zero_response_source", "drift_formula",
+            "device_value_minute", "stability_outcome"));
         assertEquals(expected, colToProp.keySet(),
             "updateResultSnapshot 必须 SET 快照全集（一次性冻结），缺列/多列均为漂移");
         for (Map.Entry<String, String> e : colToProp.entrySet()) {

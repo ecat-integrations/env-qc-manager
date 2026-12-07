@@ -4,6 +4,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.ArrayList;
 
@@ -44,7 +45,16 @@ public class AccuracyReport extends QcmReport {
     // 仪器响应值
     private List<Float> instrumentResponses = new ArrayList<>(6);
     // 仪器平均相对误差
+    /**
+     * @deprecated 机器值见同名 averageRelativeErrorNum/averageRelativeErrorUnit 字段与报告
+     * JSON 的 average_relative_error_num/average_relative_error_unit；移除前提=前端与各推送均已切换到机器值
+     */
+    @Deprecated
     private String averageRelativeError = "";
+    // 仪器平均相对误差机器值（统一 3 位 HALF_EVEN 修约）
+    private BigDecimal averageRelativeErrorNum;
+    // 仪器平均相对误差单位键（恒 %）
+    private String averageRelativeErrorUnit;
     // 多点校准曲线
     private String formula = "";
     // 斜率

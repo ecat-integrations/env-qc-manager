@@ -15,7 +15,7 @@
       <tr>
         <td>标气来源：{{ info.gas_source }}</td>
         <td>标气编号：{{ info.gas_no }}</td>
-        <td>标气浓度：{{ info.gas_concentration }}</td>
+        <td>标气浓度：{{ formatReportValue(info, 'gas_concentration') }}</td>
       </tr>
       <tr>
         <td colspan="3">通入仪器标气浓度：{{ concSummary }}</td>
@@ -26,10 +26,13 @@
       </tr>
       <tr v-for="(response, index) in (reportData.instrument_responses || [])" :key="index">
         <td>{{ index + 1 }}</td>
-        <td colspan="2">{{ response }}</td>
+        <td colspan="2">
+          {{ formatReportListValue(reportData, 'instrument_responses', index) }}
+          <div v-if="minuteClock((reportData.instrument_responses_minute || [])[index])" class="report-minute-note">{{ minuteClock((reportData.instrument_responses_minute || [])[index]) }}</div>
+        </td>
       </tr>
       <tr>
-        <td colspan="3">相对标准偏差：{{ reportData.relative_standard_deviation }}</td>
+        <td colspan="3">相对标准偏差：{{ formatReportValue(reportData, 'relative_standard_deviation') }}</td>
       </tr>
       <tr>
         <td colspan="3">审核结果：{{ reportData.audit_result }}</td>
@@ -53,6 +56,7 @@
 <script setup>
 import { defineProps, computed } from 'vue';
 import { formatReportRemarkDisplay } from './formatReportRemarkDisplay.js';
+import { formatReportValue, formatReportListValue, minuteClock } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {
@@ -70,13 +74,20 @@ const concSummary = computed(() => {
   if (!Array.isArray(arr) || arr.length === 0) {
     return '';
   }
-  const first = arr[0];
-  const allSame = arr.every((x) => x === first);
-  return allSame ? first : arr.join('，');
+  const cells = arr.map((_, index) => formatReportListValue(props.reportData, 'gas_concentrations_input', index));
+  const first = cells[0];
+  const allSame = cells.every((x) => x === first);
+  return allSame ? first : cells.join('，');
 });
 </script>
 
 <style scoped>
+/* 读数取值分钟小字：读数单元格下方 HH:mm（按串自带偏移的本地时间），无分钟不渲染 */
+.report-minute-note {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
+}
 .report-d4 {
   font-family: Arial, sans-serif;
   position: relative;

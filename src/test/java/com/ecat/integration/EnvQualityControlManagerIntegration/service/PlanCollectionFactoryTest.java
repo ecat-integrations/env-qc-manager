@@ -17,7 +17,9 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -196,7 +198,7 @@ class PlanCollectionFactoryTest {
         CollectionCreateDto.RowOverride so2Override = rowOverride("SO2");
         so2Override.setHour(5);
         so2Override.setMinute(30);
-        so2Override.setDurationOverrides(Collections.singletonMap("stableTimeSeconds", 300));
+        so2Override.setDurationOverrides(Collections.singletonMap("stableMaxWaitSeconds", 600));
         dto.setRows(Arrays.asList(zeroOverride, so2Override));
 
         factory.createCollection(dto, "admin");
@@ -207,11 +209,32 @@ class PlanCollectionFactoryTest {
         assertEquals("HIGH", rows.get(0).getSameDayPriority());
         assertEquals(5, rows.get(4).getHour());
         assertEquals(30, rows.get(4).getMinute());
-        assertEquals(Integer.valueOf(300), rows.get(4).getDurationOverrides().get("stableTimeSeconds"));
+        assertEquals(Integer.valueOf(600), rows.get(4).getDurationOverrides().get("stableMaxWaitSeconds"));
         // 稀疏覆盖：未覆盖的行保持模板默认（CO 仍 2:45 LOW、零点行无时长覆盖）
         assertEquals(2, rows.get(2).getHour());
         assertEquals("LOW", rows.get(2).getSameDayPriority());
         assertNull(rows.get(0).getDurationOverrides());
+    }
+
+    @Test
+    void collection_rowsHaveNoPrefilledDurationKeys_newKeysPassRowOverride() {
+        // 模板不预填时长键：稳定度参数全走 composer 默认（缺省即有效值），保存行不带 durationOverrides
+        factory.createCollection(dailyDto(), "admin");
+        for (PlanSaveDto row : savedRows(5)) {
+            assertNull(row.getDurationOverrides(), "时长走 composer 默认，模板不预填稳定度键");
+        }
+
+        // 行覆盖的新键整组透传（SO2 跨度行=模板末行）；mock 计数跨两次创建累计，第二次批次取后 5 行
+        CollectionCreateDto dto = dailyDto();
+        CollectionCreateDto.RowOverride o = rowOverride("SO2");
+        Map<String, Object> ov = new LinkedHashMap<>();
+        ov.put("stableMaxWaitSeconds", 1280);
+        ov.put("stableWindowSize", 5);
+        o.setDurationOverrides(ov);
+        dto.setRows(Collections.singletonList(o));
+        factory.createCollection(dto, "admin");
+        List<PlanSaveDto> rows = savedRows(10);
+        assertEquals(ov, rows.get(9).getDurationOverrides(), "行覆盖的新键整组透传到 SO2 行");
     }
 
     // ---------- 一次创建事务性、任一行失败零落库 ----------
@@ -550,5 +573,85 @@ class PlanCollectionFactoryTest {
             assertTrue(ex.getMessage().contains(desc), "消息应含「" + desc + "」实际: " + ex.getMessage());
         }
         verify(planService, never()).save(any(), anyString());
+    }
+
+    // ---------- 校准形态选择：CHECK_ONLY 行类型切只检查且不落策略，缺省=检查及校准 ----------
+
+    @Test
+    void collection_checkOnlyMode_rowsUseCheckOnlyTypes_noPolicy() {
+        // 只检查集合不执行自动校准：「低偏差也校准」策略无意义，策略不落行；
+        // 跨度浓度仍按模板预填（只检查跨度同样需要计划浓度做判定基准）
+        CollectionCreateDto dto = dailyDto();
+        dto.setCalibrationMode("CHECK_ONLY");
+        dto.setCalibrationPolicy(null);
+        CollectionCreateResult result = factory.createCollection(dto, "admin");
+        assertTrue(result.isCreated());
+        List<PlanSaveDto> rows = savedRows(5);
+        assertEquals("multi_zero_check_only", rows.get(0).getQcType());
+        for (int i = 1; i < 5; i++) {
+            assertEquals("span_check_only", rows.get(i).getQcType(), "行 " + i);
+        }
+        for (PlanSaveDto r : rows) {
+            assertNull(r.getCalibrationPolicy());
+        }
+        // 预填断言沿既有 dailyFourGasesAssemblesFiveRowsWithDefaults 的 compareTo 口径（值相等，非 scale 敏感 equals）
+        assertEquals(0, BigDecimal.valueOf(400).compareTo(rows.get(1).getConcentrationPpb()));
+    }
+
+    @Test
+    void collection_defaultMode_rowsUnchanged() {
+        // 缺省（不设 calibrationMode）=检查及校准：行类型与既有模板逐行不变
+        CollectionCreateResult result = factory.createCollection(dailyDto(), "admin");
+        assertTrue(result.isCreated());
+        List<PlanSaveDto> rows = savedRows(5);
+        assertEquals("multi_zero_check", rows.get(0).getQcType());
+        for (int i = 1; i < 5; i++) {
+            assertEquals("span_check", rows.get(i).getQcType(), "行 " + i);
+        }
+    }
+
+    @Test
+    void collection_checkOnly_withPolicy_rejected() {
+        // 严格拒绝不静默忽略：静默等于接受一个永不生效的参数
+        CollectionCreateDto dto = dailyDto();
+        dto.setCalibrationMode("CHECK_ONLY");
+        dto.setCalibrationPolicy("CALIBRATE_LOW_DRIFT");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> factory.createCollection(dto, "admin"));
+        assertEquals("只检查集合不接受校准策略", ex.getMessage());
+        // 拒绝路径零落库：整批拒绝语义下不得有任何行落库
+        verify(planService, never()).save(any(), anyString());
+    }
+
+    // ---------- 行覆盖：人工录入零点漂移仅对跨度行生效，零点行自相矛盾直接拒绝 ----------
+
+    @Test
+    void collection_rowOverrideManualZero_appliesToSpanRowOnly() {
+        CollectionCreateDto dto = dailyDto();
+        CollectionCreateDto.RowOverride o = rowOverride("SO2");
+        o.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        dto.setRows(Collections.singletonList(o));
+        factory.createCollection(dto, "admin");
+        List<PlanSaveDto> rows = savedRows(5);
+        assertEquals(new BigDecimal("0.5"), rowOf(rows, "SO2").getZeroResponseManualPpb());
+        assertNull(rows.get(0).getZeroResponseManualPpb(), "零点行不带录入值");
+
+        CollectionCreateDto bad = dailyDto();
+        CollectionCreateDto.RowOverride zeroOv = rowOverride("zero");
+        zeroOv.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        bad.setRows(Collections.singletonList(zeroOv));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> factory.createCollection(bad, "admin"));
+        assertEquals("零点行不支持设备零点漂移", ex.getMessage());
+    }
+
+    /** 按 instruments 首气定位行（跨度行 instruments 恒单元素；零点行首气为槽位首气，不误配）。 */
+    private static PlanSaveDto rowOf(List<PlanSaveDto> rows, String gas) {
+        for (PlanSaveDto row : rows) {
+            if (!row.getInstruments().isEmpty() && gas.equals(row.getInstruments().get(0))) {
+                return row;
+            }
+        }
+        throw new AssertionError("找不到气种对应的行: " + gas);
     }
 }

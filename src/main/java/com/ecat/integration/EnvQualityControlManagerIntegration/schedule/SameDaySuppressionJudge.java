@@ -3,6 +3,7 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.schedule;
 import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmPlanMapper;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -15,12 +16,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * 同日优先级压制判定（03 设计 §7.2）：SCHEDULED 触发链路在过 misfire/指纹闩后、受理前
@@ -29,8 +27,9 @@ import java.util.Set;
  * <p>判定语义：</p>
  * <ul>
  *   <li>仅 same_day_priority=LOW 的触发行才判（NONE/HIGH/未标记不让位，短路不查库）；</li>
- *   <li>检查类别两族由 qcType 静态映射（零点族=zero_check/multi_zero_check、跨度族=span_check，
- *       不新增配置）——零点与跨度证据价值独立，跨类不压；两族之外无同类语义，永不压制；</li>
+ *   <li>检查类别两族取类型枚举的单一定义（零点族含零点检查及校准/零点只检查/多仪器两形态，
+ *       跨度族含跨度检查及校准/跨度只检查，新增类型随枚举自动入族）——零点与跨度证据价值独立，
+ *       跨类不压；两族之外无同类语义，永不压制；</li>
  *   <li>候选 = ACTIVE + HIGH + 同族 + 气种集合相交（站内计划数量级小：ACTIVE 一次 SQL +
  *       Java 过滤，毫秒级预算；PAUSED 行被 ACTIVE 查询天然排除）；</li>
  *   <li>「今日有无触发点」按候选行配置经 {@link ScheduleCalculator} 纯算（今日 00:00–24:00
@@ -52,11 +51,6 @@ public class SameDaySuppressionJudge {
 
     private static final Logger log = LoggerFactory.getLogger(SameDaySuppressionJudge.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
-
-    /** 零点族：零点核查与多仪器零点核查同族互压（证据价值同源）。 */
-    private static final Set<String> ZERO_FAMILY = new HashSet<>(Arrays.asList("zero_check", "multi_zero_check"));
-    /** 跨度族：跨度核查同族互压。 */
-    private static final Set<String> SPAN_FAMILY = Collections.singleton("span_check");
 
     private final QcmPlanMapper planMapper;
     private final Clock clock;
@@ -109,13 +103,22 @@ public class SameDaySuppressionJudge {
         return Optional.empty();
     }
 
-    /** 检查类别两族映射；族外类型返回 null（无同类压制语义）。 */
+    /**
+     * 检查类别两族映射：按 qc_type 内部名反查类型枚举（与 {@code PlanParamValidator.validateQcType}
+     * 同法），族归属只认 {@link QualityControlTypeEnum} 上的 isZeroFamily/isSpanFamily 单一定义，
+     * 不在此处另维护类型清单——新增族内类型无须改本类。族外类型返回 null（无同类压制语义）。
+     */
     private static CheckFamily familyOf(String qcType) {
-        if (ZERO_FAMILY.contains(qcType)) {
-            return CheckFamily.ZERO;
-        }
-        if (SPAN_FAMILY.contains(qcType)) {
-            return CheckFamily.SPAN;
+        for (QualityControlTypeEnum e : QualityControlTypeEnum.values()) {
+            if (e.getName().equals(qcType)) {
+                if (e.isZeroFamily()) {
+                    return CheckFamily.ZERO;
+                }
+                if (e.isSpanFamily()) {
+                    return CheckFamily.SPAN;
+                }
+                return null;
+            }
         }
         return null;
     }

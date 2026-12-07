@@ -93,6 +93,19 @@ public interface QcmRecordMapper {
                                           @Param("limit") int limit);
 
     /**
+     * 跨度触发前的零点配对查询（ZeroRecordPairingService 专用）：同参数、零点族落库码
+     * （调用方由 QualityControlTypeEnum.isZeroFamily() 派生，不在 SQL 写死）、执行成功
+     * （execution_status=2）、start_time 半开窗 [dayStart, before)（同自然日且严格早于触发时刻），
+     * 取 start_time 最近一条（limit 1）。轻量列集七列各有所用：id（配对溯源 zero_record_id）、
+     * parameter/quality_control_type（行细节与族核对）、start_time/end_time（报告与记录按时间对应）、
+     * execution_status（只取成功）、execution_log（零点读数与取值分钟来源）——不整行加载其余大列。
+     */
+    List<QcmRecord> selectLatestZeroFamilySuccessBefore(@Param("parameter") String parameter,
+                                                        @Param("zeroFamilyCodes") List<String> zeroFamilyCodes,
+                                                        @Param("dayStart") Instant dayStart,
+                                                        @Param("before") Instant before);
+
+    /**
      * 新增记录（useGeneratedKeys 回填 id）。
      */
     int insert(QcmRecord record);

@@ -11,6 +11,7 @@ import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkParamMeta;
 import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkSampleRow;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.logic.LogicDeviceBindingIds;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
@@ -58,7 +59,7 @@ import java.util.Objects;
 public final class QcLiveProcessPayload {
 
     /** ADM 集成 coordinate（registry 取集成实例的键，与 ADM api javadoc 约定一致）。 */
-    private static final String ADM_INTEGRATION_COORDINATE = "com.ecat:integration-env-air-device-manager";
+    public static final String ADM_INTEGRATION_COORDINATE = "com.ecat:integration-env-air-device-manager";
 
     /** 曲线回看余量：任务开始前 5 分钟（展示通标气前的基线段，与判定采样窗同源的上下文）。 */
     private static final Duration SERIES_PRELUDE = Duration.ofMinutes(5);
@@ -215,8 +216,10 @@ public final class QcLiveProcessPayload {
             row.put("name", displayNameOf(meta));
             row.put("kind", meta.getParamKind() != null ? meta.getParamKind().name() : null);
             row.put("isMain", composerGasKey.equals(meta.getAttrId()));
-            // value 与曲线 points.v 同型（number/null，契约冻结）：SDK valueNum 直出；文本参数不进本字段
-            row.put("value", latest != null ? latest.getValueNum() : null);
+            // value 与曲线 points.v 同型（number/null，契约冻结）：SDK valueNum 经统一 3 位修约——
+            // 后端单点修约，前端面板与回放曲线只展示；常量与报告机器值同源（ReportFormatSupport.DISPLAY_DECIMALS）
+            row.put("value", latest != null && latest.getValueNum() != null
+                    ? ReportFormatSupport.roundForDisplay(latest.getValueNum()) : null);
             row.put("unit", latest != null ? shortUnitName(latest.getUnit()) : null);
             // 标记数组原样透传（NORMAL/OVER_UPPER_LIMIT...），前端只展示有无异常，不在本层概括
             row.put("statuses", latest != null ? latest.getStatuses() : null);
@@ -267,7 +270,9 @@ public final class QcLiveProcessPayload {
             for (SdkSampleRow row : paramRows) {
                 Map<String, Object> point = new LinkedHashMap<>();
                 point.put("t", row.getDataTime() != null ? row.getDataTime().toEpochMilli() : null);
-                point.put("v", row.getValueNum());
+                // 与 attrs.value 同型同修约（后端单点修约，前端只展示）；null 位保持 null（契约冻结）
+                point.put("v", row.getValueNum() != null
+                        ? ReportFormatSupport.roundForDisplay(row.getValueNum()) : null);
                 points.add(point);
             }
             Map<String, Object> s = new LinkedHashMap<>();
@@ -321,8 +326,8 @@ public final class QcLiveProcessPayload {
     }
 
     /**
-     * 目标浓度辅助线（曲线 markLine 数据源）：
-     * 零点类=0（通零气）；跨度/人工核查=标气浓度（优先完成时冻结的 standardValue，
+     * 目标浓度辅助线（曲线 markLine 数据源，按记录码反查类型后分派）：
+     * 零点类（含零点只检查）=0（通零气）；跨度类（含跨度只检查）/人工核查=标气浓度（优先完成时冻结的 standardValue，
      * 运行中未冻结时回落 execution_log params.concentrationPpb、再回落受理快照
      * record_snapshot.concentrationPpb（受理时冻结，计划删除不失效），均无则不画并说明）；
      * 多点/精密度/准确度/转换率是序列判定无单一目标，不画。值统一换算到曲线单位（CO 为 ppm）。
@@ -340,11 +345,13 @@ public final class QcLiveProcessPayload {
         String label;
         switch (qcType) {
             case ZERO_CHECK:
+            case ZERO_CHECK_ONLY:
             case MULTI_ZERO_CHECK:
                 ppb = 0.0;
                 label = "零点目标";
                 break;
             case SPAN_CHECK:
+            case SPAN_CHECK_ONLY:
             case AUDIT_SPAN_CHECK:
                 ppb = standardValuePpb(record);
                 label = "标气浓度";

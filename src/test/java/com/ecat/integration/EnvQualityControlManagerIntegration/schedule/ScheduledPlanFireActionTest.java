@@ -2,9 +2,12 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.schedule;
 
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmPlanMapper;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.PlanRequestAssembler;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.QcExecutionRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -53,7 +56,7 @@ class ScheduledPlanFireActionTest {
         plan.setInstruments("[\"CO\"]");
         plan.setConcentrationPpb(new BigDecimal("400"));
         plan.setFlowRateLpm(new BigDecimal("4.0"));
-        plan.setDurationOverrides("{\"stableTimeSeconds\":300}");
+        plan.setDurationOverrides("{\"stableMaxWaitSeconds\":300}");
         when(planMapper.selectById(5L)).thenReturn(plan);
 
         action.fire(5L);
@@ -66,10 +69,25 @@ class ScheduledPlanFireActionTest {
         assertEquals(Collections.singletonList("CO"), req.getInstruments());
         assertEquals(0, new BigDecimal("400").compareTo(req.getConcentrationPpb()));
         assertEquals(0, new BigDecimal("4.0").compareTo(req.getFlowRateLpm()));
-        assertEquals(Integer.valueOf(300), req.getDurationOverrides().get("stableTimeSeconds"));
+        assertEquals(Integer.valueOf(300), req.getDurationOverrides().get("stableMaxWaitSeconds"));
         assertTrue(req.getPlanSnapshotJson().contains("日常零点"));
         assertTrue(req.getPlanSnapshotJson().contains("span_check"));
         assertTrue(req.getPlanSnapshotJson().contains("CO"));
+    }
+
+    @Test
+    void snapshot_carriesReadingSourceAndDurationOverrides() throws Exception {
+        // 触发时快照定格取数来源与时长覆盖，计划行删除后仍可溯源
+        QcmPlan plan = new QcmPlan();
+        plan.setId(9L);
+        plan.setPlanName("日常零点-快照");
+        plan.setQcType("zero_check");
+        plan.setInstruments("[\"SO2\"]");
+        plan.setDurationOverrides("{\"stableMaxWaitSeconds\":1280}");
+        QcExecutionRequest req = PlanRequestAssembler.assemble(plan);
+        JsonNode snap = new ObjectMapper().readTree(req.getPlanSnapshotJson());
+        assertEquals("adm-minute-stat", snap.get("readingSource").asText());
+        assertEquals(1280, snap.get("durationOverrides").get("stableMaxWaitSeconds").asInt());
     }
 
     @Test

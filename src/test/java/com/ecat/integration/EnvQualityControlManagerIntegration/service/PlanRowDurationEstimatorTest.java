@@ -91,7 +91,7 @@ class PlanRowDurationEstimatorTest {
         PlanSaveDto row = new PlanSaveDto();
         row.setQcType("zero_check");
         row.setInstruments(Collections.singletonList("SO2"));
-        row.setDurationOverrides(Collections.singletonMap("stableTimeSeconds", 300));
+        row.setDurationOverrides(Collections.singletonMap("stableMaxWaitSeconds", 300));
         when(composer.estimatePhases(any(), any(), any()))
                 .thenReturn(Collections.singletonList(new PhaseInfo("prepare", "安全初始化", 30)));
 
@@ -101,7 +101,7 @@ class PlanRowDurationEstimatorTest {
         verify(composer).estimatePhases(
                 eq(ExecutorType.getEnum(QualityControlTypeEnum.ZERO_CHECK.getClassName())), eq("so2"),
                 flowParams.capture());
-        assertEquals(300, flowParams.getValue().get("stableTimeSeconds"));
+        assertEquals(300, flowParams.getValue().get("stableMaxWaitSeconds"));
     }
 
     @Test

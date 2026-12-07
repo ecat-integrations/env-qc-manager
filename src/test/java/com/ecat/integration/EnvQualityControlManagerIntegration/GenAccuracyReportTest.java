@@ -5,18 +5,23 @@ import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.Device.DeviceRegistry;
 import com.ecat.core.EcatCore;
 import com.ecat.core.Integration.IntegrationRegistry;
+import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EcatCoreRuoyiIntegration.EcatCoreRuoyiIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.GenAccuracyReport;
 import java.time.Instant;
+import java.time.ZoneId;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +81,72 @@ class GenAccuracyReportTest {
 
         // 创建 ReportGenerator 实例
         reportGenerator = new ReportGenerator(mockEcatCore);
+    }
+
+    /** 分钟键用例会把平台时区切到 Asia/Shanghai，用完还原（不污染同类其它用例）。 */
+    @AfterEach
+    void restorePlatformZone() {
+        DateTimeUtils.setZone(ZoneId.systemDefault());
+    }
+
+    @Test
+    void responses_minuteListAligned() {
+        DateTimeUtils.setZone(ZoneId.of("Asia/Shanghai"));
+        // 3 点读数各带取值分钟；第 2 轮为哨兵轮（缺监测仪跳过）——分钟与轨迹都缺位，_minute 该位 null
+        QcmRecord record = createAccuracyCheckRecord("1");
+        record.setResultEvaluation(null);
+        record.setExecutionLog("{"
+                + "\"slope\":0.992,"
+                + "\"intercept\":1.5,"
+                + "\"correlation\":0.9985,"
+                + "\"relativeError\":2.35,"
+                + "\"stdValues\":[50.0,150.0,300.0],"
+                + "\"deviceValues\":[49.5,148.2,297.8],"
+                + "\"isPass\":true,"
+                + "\"deviceValueMinutes\":[\"2026-12-07T00:05:00Z\",null,\"2026-12-07T00:25:00Z\"],"
+                + "\"stabilities\":["
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},"
+                + "null,"
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":128,\"bucketsSeen\":26,\"evaluations\":[]}"
+                + "]"
+                + "}");
+        GenAccuracyReport gen = new GenAccuracyReport(mockEcatCore, record);
+        Map<String, Object> c = gen.getReport().getReportData();
+        assertEquals(Arrays.asList("2026-12-07T08:05:00+08:00", null, "2026-12-07T08:25:00+08:00"),
+                c.get("instrument_responses_minute"));
+        assertEquals(((List<?>) c.get("instrument_responses_num")).size(),
+                ((List<?>) c.get("instrument_responses_minute")).size());
+        assertEquals("", c.get("remark"), "无超时不动备注");
+    }
+
+    @Test
+    void responses_minuteCompressedAlongValues_middleNullReading() {
+        DateTimeUtils.setZone(ZoneId.of("Asia/Shanghai"));
+        // 第 2 轮读数 null（无数据哨兵轮）→ 读数压缩为 2 格，分钟与读数同步压缩：
+        // 第 3 轮读数的 _minute 必须还是它自己的分钟，不得错拿第 2 位（错位=对读者错误陈述读数出处）
+        QcmRecord record = createAccuracyCheckRecord("1");
+        record.setResultEvaluation(null);
+        record.setExecutionLog("{"
+                + "\"slope\":0.992,"
+                + "\"intercept\":1.5,"
+                + "\"correlation\":0.9985,"
+                + "\"relativeError\":2.35,"
+                + "\"stdValues\":[50.0,150.0,300.0],"
+                + "\"deviceValues\":[49.5,null,297.8],"
+                + "\"isPass\":true,"
+                + "\"deviceValueMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
+                + "\"stabilities\":["
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},"
+                + "null,"
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":128,\"bucketsSeen\":26,\"evaluations\":[]}"
+                + "]"
+                + "}");
+        GenAccuracyReport gen = new GenAccuracyReport(mockEcatCore, record);
+        Map<String, Object> c = gen.getReport().getReportData();
+        assertEquals(Arrays.asList("2026-12-07T08:05:00+08:00", "2026-12-07T08:25:00+08:00"),
+                c.get("instrument_responses_minute"), "中间 null 读数连同其分钟一起丢弃，分钟跟读数走");
+        assertEquals(((List<?>) c.get("instrument_responses_num")).size(),
+                ((List<?>) c.get("instrument_responses_minute")).size(), "压缩后读数与分钟仍等长");
     }
 
     @Test
@@ -349,6 +420,49 @@ class GenAccuracyReportTest {
             assertEquals("ReportD5", report.getComponent());
             assertNotNull(report.getReportData());
         }
+    }
+
+    @Test
+    void accuracyReport_machineKeys_andPercent() {
+        // 源值 relativeError=-2.3455 → 平局取偶 -2.346（前一位 5 为奇，进位；6 为偶）
+        QcmRecord record = createAccuracyCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"slope\":0.992,"
+                + "\"intercept\":1.5,"
+                + "\"correlation\":0.9985,"
+                + "\"relativeError\":-2.3455,"
+                + "\"stdValues\":[50.0,150.0,300.0],"
+                + "\"deviceValues\":[49.5,148.2,297.8],"
+                + "\"isPass\":true"
+                + "}");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        assertEquals("-2.346 %", c.get("average_relative_error"));
+        assertEquals(new BigDecimal("-2.346"), c.get("average_relative_error_num"));
+        assertEquals("%", c.get("average_relative_error_unit"));
+        // 列表机器键与展示列表等长逐位对应（期望由源值 50/150/300、49.5/148.2/297.8 按 3 位 HALF_EVEN 复算）
+        assertEquals(Arrays.asList(new BigDecimal("50.000"), new BigDecimal("150.000"), new BigDecimal("300.000")),
+                c.get("gas_concentrations_input_num"));
+        assertEquals(Arrays.asList("ppb", "ppb", "ppb"), c.get("gas_concentrations_input_unit"));
+        assertEquals(new BigDecimal("49.500"), ((List<?>) c.get("instrument_responses_num")).get(0));
+        assertEquals(new BigDecimal("148.200"), ((List<?>) c.get("instrument_responses_num")).get(1));
+        assertEquals(new BigDecimal("297.800"), ((List<?>) c.get("instrument_responses_num")).get(2));
+        // 曲线机器键：a/r 无量纲不配单位键；r=0.9985 平局取偶（前一位 8 为偶，不进位）
+        @SuppressWarnings("unchecked")
+        Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
+        assertEquals(new BigDecimal("0.992"), curve.get("a_num"));
+        assertEquals(new BigDecimal("1.500"), curve.get("b_num"));
+        assertEquals("ppb", curve.get("b_unit"));
+        assertEquals(new BigDecimal("0.998"), curve.get("r_num"));
+        assertFalse(curve.containsKey("a_unit"), "斜率无量纲不配单位键");
+        assertFalse(curve.containsKey("r_unit"), "相关系数无量纲不配单位键");
     }
 
     // ==================== 辅助方法 ====================

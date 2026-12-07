@@ -2,6 +2,7 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.ResultFilter;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkBatchState;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDeviceCoefficient;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionStatus;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkInstrument;
@@ -715,6 +716,130 @@ class QualityControlSdkImplTest {
         assertTrue(result.getKeyParameters().isEmpty());
         assertNull(result.getGasSource());
         assertNull(result.getFlowType());
+    }
+
+    // ===== 判定层跨度漂移溯源与设备系数（SDK 读面同记录列快照） =====
+
+    /** 跨度族成功记录夹具（execution_status=2、span_check）。 */
+    private static QcmRecord spanRecord(long id) {
+        return record(id, 2);
+    }
+
+    /** 零点族成功记录夹具（execution_status=2、zero_check）：溯源/取值分钟/稳定结论列由用例按需覆盖。 */
+    private static QcmRecord zeroRecord(long id) {
+        QcmRecord record = record(id, 2);
+        record.setQualityControlType("0");
+        return record;
+    }
+
+    /** 存量零点记录夹具：迁移前落库，溯源与取值分钟/稳定结论列全 NULL——SDK 面如实为 null，不给默认空列表冒充「有」。 */
+    private static QcmRecord legacyZeroRecord(long id) {
+        QcmRecord record = record(id, 2);
+        record.setQualityControlType("0");
+        return record;
+    }
+
+    /** 记录 → SDK 结果（getExecutionResult 读面，经 recordService 单记录读）。 */
+    private SdkExecutionResult resultOf(QcmRecord record) {
+        when(recordService.selectQcmRecordById(record.getId())).thenReturn(record);
+        return sdk.getExecutionResult(record.getId());
+    }
+
+    /** 触发后捕获远端执行请求（triggerExecution 首参，触发须已受理或已留痕）。 */
+    private ArgumentCaptor<QcExecutionRequest> captureRemoteRequest() {
+        ArgumentCaptor<QcExecutionRequest> captor = ArgumentCaptor.forClass(QcExecutionRequest.class);
+        verify(orchestrator, atLeastOnce()).triggerExecution(captor.capture(), eq(TriggerSource.REMOTE), anyString());
+        return captor;
+    }
+
+    /** 零点类 + 人工录入零点漂移：校验器拒绝形态（设备零点漂移仅跨度类可设）。 */
+    private static SdkTriggerRequest zeroRequestWithManual(String ppb) {
+        return SdkTriggerRequest.builder()
+                .qcType(SdkQcType.ZERO_CHECK)
+                .instruments(Collections.singletonList(SdkInstrument.SO2))
+                .zeroResponseManualPpb(new BigDecimal(ppb))
+                .operator(sdkLocalOperator("lims-system"))
+                .allowQueue(false)
+                .build();
+    }
+
+    @Test
+    void judgement_carriesDeviceCoefficientsAndSpanDriftColumns_nullsForLegacy() {
+        QcmRecord record = spanRecord(9L);
+        record.setDeviceCoeffs("[{\"channel\":\"SO2\",\"slopeBefore\":1.023,\"interceptBefore\":0.4,"
+                + "\"slopeAfter\":null,\"interceptAfter\":null,\"reason\":null}]");
+        record.setZeroRecordId(101L);
+        record.setZeroResponsePpb(new BigDecimal("0.35"));
+        record.setZeroResponseSource("PAIRED");
+        record.setDriftFormula("SPAN_MINUS_ZERO");
+
+        SdkExecutionResult.Judgement j = resultOf(record).getJudgement();
+        assertEquals(1, j.getDeviceCoefficients().size());
+        SdkDeviceCoefficient c = j.getDeviceCoefficients().get(0);
+        assertEquals("SO2", c.getChannel());
+        assertEquals(1.023f, c.getSlopeBefore(), 0f);
+        assertEquals(0.4f, c.getInterceptBefore(), 0f);
+        assertNull(c.getSlopeAfter());
+        assertNull(c.getInterceptAfter());
+        assertNull(c.getReason());
+        assertEquals(new BigDecimal("0.35"), j.getZeroResponsePpb());
+        assertEquals("SPAN_MINUS_ZERO", j.getDriftFormula());
+        assertEquals(Long.valueOf(101L), j.getZeroRecordId());
+
+        SdkExecutionResult.Judgement legacy = resultOf(legacyZeroRecord(10L)).getJudgement();
+        assertNull(legacy.getDeviceCoefficients());
+        assertNull(legacy.getZeroResponsePpb());
+        assertNull(legacy.getDriftFormula());
+        assertNull(legacy.getZeroRecordId());
+    }
+
+    /** 取值分钟与稳定结论直接取记录列、读路径零 JSON 解析：execution_log 里的相反结论不改写列值；存量记录两列 NULL 如实为 null。 */
+    @Test
+    void judgement_carriesDeviceValueMinuteAndStabilityOutcome_nullsForLegacy() {
+        QcmRecord record = zeroRecord(9L);
+        record.setDeviceValueMinute(Instant.parse("2026-12-07T00:05:00Z"));
+        record.setStabilityOutcome("TIMEOUT");                           // 列值
+        record.setExecutionLog("{\"params\":{},\"result\":{\"deviceStability\":{\"outcome\":\"STABLE\"}},\"statusMap\":{}}");   // 与列不一致也不读它
+        SdkExecutionResult.Judgement j = resultOf(record).getJudgement();
+        assertEquals(Instant.parse("2026-12-07T00:05:00Z"), j.getDeviceValueMinute());
+        assertEquals("TIMEOUT", j.getStabilityOutcome());
+        SdkExecutionResult.Judgement legacy = resultOf(legacyZeroRecord(10L)).getJudgement();   // 两列均 NULL
+        assertNull(legacy.getDeviceValueMinute());
+        assertNull(legacy.getStabilityOutcome());
+    }
+
+    @Test
+    void deviceCoefficients_badJson_throwsWithRecordId() {
+        QcmRecord record = spanRecord(12L);
+        record.setDeviceCoeffs("{not json");
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> resultOf(record));
+        assertTrue(ex.getMessage().contains("device_coeffs"));
+        assertTrue(ex.getMessage().contains("recordId=12"));
+    }
+
+    @Test
+    void triggerRequest_zeroResponseManualPpb_reachesValidatorAndRequest() {
+        when(orchestrator.triggerExecution(any(), eq(TriggerSource.REMOTE), anyString()))
+                .thenReturn(BatchResult.accepted("batch-manual", Collections.singletonList(13L)));
+        SdkTriggerReply reply = sdk.trigger(SdkTriggerRequest.builder()
+                .qcType(SdkQcType.SPAN_CHECK)
+                .instruments(Collections.singletonList(SdkInstrument.SO2))
+                .concentrationPpb(BigDecimal.valueOf(400))
+                .zeroResponseManualPpb(new BigDecimal("0.5"))
+                .operator(sdkLocalOperator("lims-system"))
+                .allowQueue(false)
+                .build());
+        assertTrue(reply.isAccepted());
+        ArgumentCaptor<QcExecutionRequest> req = captureRemoteRequest();
+        assertEquals(new BigDecimal("0.5"), req.getValue().getZeroResponseManualPpb());
+
+        // 零点类 + 录入值 → 校验器拒绝（INVALID_PARAM，与计划保存同口径）；请求可解析 → 建行留痕
+        stubRejectedTrace();
+        SdkTriggerReply bad = sdk.trigger(zeroRequestWithManual("0.5"));
+        assertEquals(SdkReason.INVALID_PARAM, bad.getReason());
+        assertTrue(bad.getMessage().contains("设备零点漂移仅跨度类质控可设置"));
+        verify(orchestrator).persistRejectedBatch(any(), eq(TriggerSource.REMOTE), eq("lims-system"),
+                eq(SdkReason.INVALID_PARAM.name()), anyString());
     }
 
     // ===== queryPlans（质控计划当前设置） =====

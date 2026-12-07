@@ -134,8 +134,8 @@
       <el-table-column label="批次" align="center" prop="batchId" width="130">
         <template #default="scope">
           <el-tooltip v-if="scope.row.batchId" :content="scope.row.batchId" placement="top">
-            <span class="qc-batch-cell" :class="{ 'qc-batch-cell--multi': scope.row.flowType === 'multi_zero_check' }">
-              {{ scope.row.batchId.slice(0, 8) }}{{ scope.row.flowType === 'multi_zero_check' ? ' ·多行' : '' }}
+            <span class="qc-batch-cell" :class="{ 'qc-batch-cell--multi': MULTI_ROW_FLOW_TYPES.includes(scope.row.flowType) }">
+              {{ scope.row.batchId.slice(0, 8) }}{{ MULTI_ROW_FLOW_TYPES.includes(scope.row.flowType) ? ' ·多行' : '' }}
             </span>
           </el-tooltip>
           <span v-else>—</span>
@@ -587,6 +587,12 @@ import {
 
 const { proxy } = getCurrentInstance();
 const { quality_control_param, quality_control_task_type, quality_control_execution_status, quality_control_type } = proxy.useDict('quality_control_param', 'quality_control_task_type', 'quality_control_execution_status', 'quality_control_type');
+
+/**
+ * 批次列「·多行」标识的判定集：qcm_record.flow_type 落库值是 composer 执行类型的类名键
+ * （不是页面内部名），多仪器零点两形态（检查及校准/只检查）一次 flow 产出多行共享批次。
+ */
+const MULTI_ROW_FLOW_TYPES = ['air.monitor.calibration.multi_zero_check', 'air.monitor.calibration.multi_zero_check_only'];
 
 // 监听字典数据变化
 watch([quality_control_task_type, quality_control_type, quality_control_execution_status], () => {

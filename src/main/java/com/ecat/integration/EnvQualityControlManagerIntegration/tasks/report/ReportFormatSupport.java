@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -34,10 +35,25 @@ public final class ReportFormatSupport {
     private ReportFormatSupport() {
     }
 
+    /**
+     * 质控报告统一小数位与舍入模式（用户终裁：参考 ADM 默认显示精度统一 3 位、平局取偶 HALF_EVEN）。
+     * 报告展示串、机器值以及后续面板/曲线等一切数值出口只认这两个常量，常量承载以便日后配置化；
+     * 舍入对象固定为 {@code Double.toString} 的十进制串（{@code BigDecimal.valueOf}），
+     * HALF_EVEN 平局语义样例：12.3445→12.344、12.3455→12.346。
+     */
+    public static final int DISPLAY_DECIMALS = 3;
+    public static final RoundingMode DISPLAY_ROUNDING = RoundingMode.HALF_EVEN;
+
+    /** 相关系数展示位（记录详情读出的 correlation 与曲线 r 等）：沿现状 4 位，与 DISPLAY_DECIMALS 同处定义便于对照。 */
+    public static final int CORRELATION_DECIMALS = 4;
+
     /** 报表时刻展示格式（与旧 SimpleDateFormat 行为一致）。时区不在此固化：
      * 平台时区 volatile 可变（启动时从配置加载），格式化时动态挂 {@code DateTimeUtils.getZone()}。 */
     private static final DateTimeFormatter REPORT_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /** 超时说明行里的取值时刻（HH:mm）。时区不在此固化：格式化时动态挂 {@link #reportZone()}，与报告其它时刻同源。 */
+    private static final DateTimeFormatter REMARK_MINUTE_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
 
     public static String fmtReportTime(Instant t) {
         return t != null ? REPORT_TIME_FORMATTER.withZone(DateTimeUtils.getZone()).format(t) : "";
@@ -51,6 +67,90 @@ public final class ReportFormatSupport {
     /** 报告归日时区直取（子类分桶用），与计划调度/查询窗/导出展示同源。 */
     public static ZoneId reportZone() {
         return DateTimeUtils.getZone();
+    }
+
+    /**
+     * 报告内「取值分钟」串的唯一定义：ISO-8601 带时区偏移（偏移取 {@link #reportZone()} 即站点业务时区），
+     * 前端直接显示该串的本地时间部分、不依赖浏览器时区。execution_log 内仍存 UTC 形态，只有报告键经此转换。
+     */
+    public static String formatMinuteOffset(Instant minute) {
+        return DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx").withZone(reportZone()).format(minute);
+    }
+
+    /** 详情弹窗「取值分钟」的读出显示串：日志来源的 UTC ISO 分钟串（契约定的存储形态）在记录详情
+     * 读出塑形统一转站点时区「yyyy-MM-dd HH:mm:ss」，与记录列 @JsonFormat 的本地时间上屏同口径——
+     * 同屏对照不差时区、按轨迹分钟回查 ADM 可对上。仅读出塑形消费；报告键仍走 {@link #formatMinuteOffset}
+     * （ISO 带偏移），落库仍为 UTC 原串。 */
+    public static String formatMinuteDisplay(Instant minute) {
+        return REPORT_TIME_FORMATTER.withZone(reportZone()).format(minute);
+    }
+
+    /**
+     * execution_log 取值分钟键解析：null 如实返回（存量记录无键、哨兵轮缺位都是合法「没有」）；
+     * 有值但非合法时刻串 = 数据破坏，硬抛不猜（与判定分钟冻结列的读出口径一致）。
+     * 键名进异常消息：报告循环里多记录多键，无键名无法定位是哪个键坏了。
+     */
+    static Instant minuteFromLogValue(String key, Object v) {
+        if (v == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(String.valueOf(v));
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("判定键 " + key + " 非合法时刻: " + v, e);
+        }
+    }
+
+    /**
+     * execution_log 列表键读出：键缺失返回 null（调用方按「未产生判定事实」处理）；有值但非数组 = 数据破坏硬抛。
+     * 键名进异常消息，理由同 {@link #minuteFromLogValue}。
+     */
+    static List<?> logListValue(String key, Object v) {
+        if (v == null) {
+            return null;
+        }
+        if (!(v instanceof List)) {
+            throw new IllegalArgumentException("execution_log 列表键 " + key + " 应为数组: " + v);
+        }
+        return (List<?>) v;
+    }
+
+    /** execution_log 分钟列表键读出：键缺失 ≡ 空表，元素 null（哨兵轮）保位对齐。 */
+    static List<Instant> minuteListFromLog(String key, Object v) {
+        List<?> raw = logListValue(key, v);
+        if (raw == null) {
+            return Collections.emptyList();
+        }
+        List<Instant> out = new ArrayList<>(raw.size());
+        for (Object e : raw) {
+            out.add(minuteFromLogValue(key, e));
+        }
+        return out;
+    }
+
+    /** 报告分钟列表与读数展示列表等长逐位对齐（补空后的长度）：无分钟位补 null；size 为 0 → 空表。 */
+    static List<String> minuteOffsetListAligned(List<Instant> minutes, int size) {
+        List<String> out = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            Instant minute = i < minutes.size() ? minutes.get(i) : null;
+            out.add(minute != null ? formatMinuteOffset(minute) : null);
+        }
+        return out;
+    }
+
+    /**
+     * execution_log 根级任务参数（时长覆盖留痕）读出：键缺失（存量记录）返回 null = 全按默认取值。
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> loggedParams(String executionLog) {
+        Object p = QualityControlExecutionLogHelper.parseRootMap(executionLog).get("params");
+        if (p == null) {
+            return null;
+        }
+        if (!(p instanceof Map)) {
+            throw new IllegalArgumentException("execution_log 任务参数 params 应为对象: " + p);
+        }
+        return (Map<String, Object>) p;
     }
 
     /**
@@ -101,6 +201,40 @@ public final class ReportFormatSupport {
         return result;
     }
 
+    /**
+     * 读数与取值分钟同步压缩（四个列表型生成器共用）：读数按 {@link #convertToFloatList} 同一谓词
+     * 压缩（null 哨兵轮/非数值位丢弃），分钟按同一保留位集同步取值——源值中间出现 null 哨兵位时，
+     * 各自压缩会让其后所有读数的 _minute 依次错拿前一位分钟或 null（对读者错误陈述读数出处）。
+     * 保留位在源分钟表缺位或越界按 null（哨兵轮本就无分钟）；分钟串非法仍经
+     * {@link #minuteFromLogValue} 硬抛（数据破坏不猜）。压缩后分钟写入 minutesOut，
+     * 与返回读数等长逐位对齐，仅供展示 _minute 键消费；超时说明行按源位对齐轨迹，
+     * 仍用 {@link #minuteListFromLog} 原表——两表各事其主，不得混用。
+     *
+     * @param minutesKey 分钟键名（进非法时刻异常消息，与 minuteListFromLog 同口径）
+     * @param values     execution_log 读数键原值（含 null 哨兵位）
+     * @param minutesRaw execution_log 分钟键原值（ISO 串列表，可缺省）
+     * @param minutesOut 出参：压缩后分钟表（调用方传空可变列表）
+     */
+    public static List<Float> convertToFloatListCompressingMinutes(String minutesKey, Object values,
+                                                                    Object minutesRaw, List<Instant> minutesOut) {
+        minutesOut.clear();
+        List<Float> result = new ArrayList<>();
+        if (!(values instanceof List)) {
+            return result;
+        }
+        List<?> rawValues = (List<?>) values;
+        List<?> rawMinutes = minutesRaw instanceof List ? (List<?>) minutesRaw : Collections.emptyList();
+        for (int i = 0; i < rawValues.size(); i++) {
+            Float floatValue = convertToFloat(rawValues.get(i));
+            if (floatValue == null) {
+                continue;   // 值不可解析位连同其分钟一起丢弃
+            }
+            result.add(floatValue);
+            minutesOut.add(i < rawMinutes.size() ? minuteFromLogValue(minutesKey, rawMinutes.get(i)) : null);
+        }
+        return result;
+    }
+
     /** 报表气种是否为 CO（记录字段存 ParameterEnum code，兼容名称）。 */
     public static boolean isCoReportGas(String gasTypeCode) {
         return ParameterEnum.CO.getCode().equals(gasTypeCode) || "CO".equalsIgnoreCase(gasTypeCode);
@@ -115,17 +249,22 @@ public final class ReportFormatSupport {
         return isCoReportGas(gasTypeCode) ? ppb / 1000.0 : ppb;
     }
 
-    /** 报表浓度最多两位小数；整数不补零，例如 {@code 40}、{@code 399.5}。 */
+    /** 统一修约原语：报告域一切给人看的数值经此收敛到 {@link #DISPLAY_DECIMALS} 位、{@link #DISPLAY_ROUNDING} 模式。 */
+    public static double roundForDisplay(double v) {
+        return BigDecimal.valueOf(v).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING).doubleValue();
+    }
+
+    /** 报表浓度数值统一 3 位小数后去尾零；整数不补零，例如 {@code 40}、{@code 399.5}。 */
     public static String formatConcDisplayNumber(double v) {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             return "";
         }
-        return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+        return BigDecimal.valueOf(v).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING).stripTrailingZeros().toPlainString();
     }
 
-    /** 将 ppb 数值转为报表单元格：CO → {@code 40 ppm}，其余 → {@code 400 ppb}。 */
+    /** 将 ppb 数值转为报表单元格：CO → {@code 40 ppm}，其余 → {@code 400 ppb}；经 {@link ReportValue} 派生，与机器值同源。 */
     public static String formatPpbWithDisplayUnit(double ppb, String gasTypeCode) {
-        return appendConcUnit(formatConcDisplayNumber(ppbToReportNumber(ppb, gasTypeCode)), gasTypeCode);
+        return ReportValue.reading(ppb, gasTypeCode).display();
     }
 
     /**
@@ -135,14 +274,23 @@ public final class ReportFormatSupport {
         if (rawIntercept == null || rawIntercept.trim().isEmpty()) {
             return "";
         }
+        Double v = ppbInterceptReportNumber(rawIntercept, gasTypeCode);
+        return v != null ? formatConcDisplayNumber(v) : rawIntercept;
+    }
+
+    /**
+     * 多点曲线截距的报表数值（ppb 口径，CO 按 ppm 展示同步 ÷1000）：展示串与机器值共用的同一换算源；
+     * 空白或不可解析返回 null（机器值落 null、展示串保留原文）。
+     */
+    public static Double ppbInterceptReportNumber(String rawIntercept, String gasTypeCode) {
+        if (rawIntercept == null || rawIntercept.trim().isEmpty()) {
+            return null;
+        }
         try {
             double v = Double.parseDouble(rawIntercept.trim());
-            if (isCoReportGas(gasTypeCode)) {
-                v = v / 1000.0;
-            }
-            return formatConcDisplayNumber(v);
+            return isCoReportGas(gasTypeCode) ? v / 1000.0 : v;
         } catch (NumberFormatException e) {
-            return rawIntercept;
+            return null;
         }
     }
 
@@ -256,7 +404,9 @@ public final class ReportFormatSupport {
         return String.valueOf(calSrc);
     }
 
-    /** 跨度漂移为相对百分比，不是浓度单位。 */
+    /**
+     * 跨度漂移为相对百分比，不是浓度单位；可解析数值按统一 3 位修约（与机器值同源），非数值文本原样。
+     */
     public static String formatSpanDriftPercentDisplay(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "";
@@ -264,6 +414,10 @@ public final class ReportFormatSupport {
         String s = raw.trim();
         if (s.endsWith("%")) {
             return s;
+        }
+        Double parsed = tryParseConcNumber(s);
+        if (parsed != null) {
+            return formatConcDisplayNumber(parsed) + " %";
         }
         return s + " %";
     }
@@ -277,21 +431,125 @@ public final class ReportFormatSupport {
             if (f == null) {
                 out.add("");
             } else {
-                out.add(formatPpbWithDisplayUnit(f.doubleValue(), gasTypeCode));
+                out.add(ReportValue.reading(f.doubleValue(), gasTypeCode).display());
             }
         }
         return out;
     }
 
+    /**
+     * 报告机器值落 JSON：在展示串键 {@code K} 旁补 {@code K_num}/{@code K_unit} 两个兄弟键；
+     * 展示串本身仍由生成器既有行写入，本方法不碰 {@code K}。标量无值时 {@code K_num} 为 null。
+     */
+    public static void putMachineValue(Map<String, Object> target, String key, ReportValue v) {
+        target.put(key + "_num", v.getNum());
+        target.put(key + "_unit", v.getUnit());
+    }
+
+    /**
+     * 列表型机器值落 JSON：{@code K_num}/{@code K_unit} 两个等长数组，逐元素与展示列表位置对应；
+     * {@code values} 为空或 null 时落两个空数组（契约「整表为空 → []」）。
+     */
+    public static void putMachineList(Map<String, Object> target, String key, List<ReportValue> values) {
+        List<Object> nums = new ArrayList<>();
+        List<String> units = new ArrayList<>();
+        if (values != null) {
+            for (ReportValue v : values) {
+                nums.add(v.getNum());
+                units.add(v.getUnit());
+            }
+        }
+        target.put(key + "_num", nums);
+        target.put(key + "_unit", units);
+    }
+
+    /** 报告读数单位词（与 {@link ReportValue#reading} 同一口径）：CO 报表 ppm、其余 ppb。 */
+    public static String reportConcUnitKey(String gasTypeCode) {
+        return isCoReportGas(gasTypeCode) ? "ppm" : "ppb";
+    }
+
+    /**
+     * 浓度读数机器值（源值为执行日志原始值）：以源值的十进制串为舍入对象（Number 走 doubleValue
+     * 的最短串、数值串直接解析），与展示串同源，HALF_EVEN 平局不因 Float 桥接失真；
+     * 不可解析（含 null）落空占位——机器值 null、单位仍由气种决定。
+     */
+    public static ReportValue concMachineValue(Object v, String gasTypeCode) {
+        if (v instanceof Number) {
+            return ReportValue.reading(((Number) v).doubleValue(), gasTypeCode);
+        }
+        if (v instanceof String) {
+            Float f = convertToFloat(v);
+            if (f != null) {
+                return ReportValue.reading(Double.parseDouble(f.toString()), gasTypeCode);
+            }
+        }
+        return ReportValue.empty(reportConcUnitKey(gasTypeCode));
+    }
+
+    /**
+     * 百分比指标机器值（源值为执行日志原始值）：舍入对象同 {@link #concMachineValue}（十进制串），
+     * 单位恒 {@code %}；不可解析落空占位（机器值 null、单位 % 照常）。
+     */
+    public static ReportValue percentMachineValue(Object v) {
+        if (v instanceof Float) {
+            // Float 以其最短十进制串为舍入对象（与展示串的 Float 桥一致），不引入 double 二进制展开误差
+            return ReportValue.percent(Double.parseDouble(v.toString()));
+        }
+        if (v instanceof Number) {
+            return ReportValue.percent(((Number) v).doubleValue());
+        }
+        if (v instanceof String) {
+            Float f = convertToFloat(v);
+            if (f != null) {
+                return ReportValue.percent(Double.parseDouble(f.toString()));
+            }
+        }
+        return ReportValue.empty("%");
+    }
+
+    /**
+     * 报告「标气浓度」机器值（一本账受理定格成对表列）：选取序与基类展示读链
+     * {@code ReportGenerator#resolveReportStdGasConcentration} 一致（按传入序取第一条值+单位齐的记录，
+     * 档案缺失即没有）。单位键取展示串所用单位词：档案单位为 ppb/ppm 时取该词（与 appendConcUnit
+     * 展示口径一致），其余档案单位按气体展示单位落键；档案缺失落 empty(null)（单位随档案缺失为 null）。
+     */
+    public static ReportValue stdGasMachineValue(String gasTypeCode, QcmRecord... records) {
+        if (records != null) {
+            for (QcmRecord r : records) {
+                if (r == null || r.getGasConcentration() == null || r.getGasConcentrationUnit() == null) {
+                    continue;
+                }
+                String unit = r.getGasConcentrationUnit().trim();
+                if (unit.isEmpty()) {
+                    continue;
+                }
+                String lower = unit.toLowerCase(Locale.ROOT);
+                String unitKey;
+                if (lower.endsWith("ppm")) {
+                    unitKey = "ppm";
+                } else if (lower.endsWith("ppb")) {
+                    unitKey = "ppb";
+                } else {
+                    unitKey = reportConcUnitKey(gasTypeCode);
+                }
+                return ReportValue.concentration(r.getGasConcentration().doubleValue(), unitKey);
+            }
+        }
+        return ReportValue.empty(null);
+    }
+
+    /** Float 源统一修约：以 {@code Float.toString} 的最短十进制串为舍入对象——不引入 double 二进制展开
+     * 误差，HALF_EVEN 平局（如 0.8155 → 0.816）与展示串口径一致。 */
+    private static BigDecimal roundFloatSource(Float v) {
+        return new BigDecimal(v.toString()).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING);
+    }
+
+    /** 相对标准偏差/平均相对误差展示：统一 3 位修约后补 {@code %}；无值为空串。 */
     public static String formatRelativeStandardDeviationPercent(Float rsd) {
         if (rsd == null) {
             return "";
         }
-        String s = String.valueOf(rsd).trim();
-        if (s.endsWith("%")) {
-            return s;
-        }
-        return s + " %";
+        return roundFloatSource(rsd).stripTrailingZeros().toPlainString() + " %";
     }
 
     /** 指标 Map 中按候选 key 顺序取第一个非空值（兼容历史 JSON 字段名）。 */
@@ -312,6 +570,7 @@ public final class ReportFormatSupport {
         return v == null ? "" : String.valueOf(v);
     }
 
+    /** 百分比补尾：数值可解析按统一 3 位修约（与机器值同源），非数值文本原样补 {@code %}。 */
     public static String ensurePercentSuffix(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "";
@@ -320,14 +579,16 @@ public final class ReportFormatSupport {
         if (s.endsWith("%")) {
             return s;
         }
-        return s + " %";
+        Double parsed = tryParseConcNumber(s);
+        return (parsed != null ? formatConcDisplayNumber(parsed) : s) + " %";
     }
 
+    /** 转换效率展示：统一 3 位修约后补 {@code %}；无值为空串。 */
     public static String formatEfficiencyPercent(Float f) {
         if (f == null) {
             return "";
         }
-        return ensurePercentSuffix(String.valueOf(f));
+        return roundFloatSource(f).stripTrailingZeros().toPlainString() + " %";
     }
 
     /** 从「60 ppb」等字符串中抽出数值部分，便于再统一补单位。 */
@@ -506,6 +767,64 @@ public final class ReportFormatSupport {
             }
         }
         return String.join("\n", lines);
+    }
+
+    /**
+     * 超时取值的备注说明行（仅 outcome == TIMEOUT 追加）：「{读数名}：等待 {t} 秒未达稳定，取 {HH:mm} 均值」。
+     * t 由调用方传该记录参数的有效配置值（覆盖值缺省取默认），不读轨迹 elapsedSeconds——轮询节拍使
+     * elapsed 落在 [t, t+查询间隔)，展示与断言写死会闪红；实际耗时仍由轨迹 elapsedSeconds 留痕。
+     * HH:mm 与报告其它时刻同源（站点业务时区）。TIMEOUT 轨迹必有取值分钟（超时同样完成取值冻结），
+     * 分钟缺失即生产侧「值与分钟成对」契约破坏，硬抛不静默跳行。
+     */
+    static void appendTimeoutRemarkLine(List<String> lines, String readingName, Object trace,
+                                        Instant minute, int waitSeconds) {
+        if (!traceTimedOut(trace)) {
+            return;
+        }
+        if (minute == null) {
+            throw new IllegalStateException("超时轨迹缺少取值分钟（值与分钟应成对冻结）: " + readingName);
+        }
+        lines.add(readingName + "：等待 " + waitSeconds + " 秒未达稳定，取 "
+                + REMARK_MINUTE_FORMATTER.withZone(reportZone()).format(minute) + " 均值");
+    }
+
+    /** 稳定度轨迹超时判定：轨迹 Map 的 outcome == TIMEOUT（与稳定结论冻结列同词汇）。 */
+    private static boolean traceTimedOut(Object trace) {
+        return trace instanceof Map && "TIMEOUT".equals(((Map<?, ?>) trace).get("outcome"));
+    }
+
+    /**
+     * 列表型读数的超时说明行：轨迹与取值分钟按位对齐（哨兵轮两者同缺位），读数名 k 从 1 起；
+     * 单组列表传空组名 → 「读数 k」，多组列表（如转换率四组）传页面行名组前缀（如 {@code [NO]orig}）
+     * → 「{组名} 读数 k」，同位超时的各组行才可区分。
+     */
+    static List<String> readingTimeoutRemarkLines(String groupPrefix, List<?> traces,
+                                                  List<Instant> minutes, int waitSeconds) {
+        String namePrefix = groupPrefix == null || groupPrefix.isEmpty() ? "" : groupPrefix + " ";
+        List<String> lines = new ArrayList<>();
+        int size = Math.max(traces == null ? 0 : traces.size(), minutes.size());
+        for (int i = 0; i < size; i++) {
+            Object trace = traces == null || i >= traces.size() ? null : traces.get(i);
+            Instant minute = i < minutes.size() ? minutes.get(i) : null;
+            appendTimeoutRemarkLine(lines, namePrefix + "读数 " + (i + 1), trace, minute, waitSeconds);
+        }
+        return lines;
+    }
+
+    /**
+     * 备注末尾按行追加（既有换行约定 = 逐行 \n join）：无追加行时既有备注原样（null 归一空串）；
+     * 有追加行时既有非空备注保留在首行，只追加不改写。
+     */
+    static String appendRemarkLines(String existing, List<String> lines) {
+        if (lines.isEmpty()) {
+            return existing != null ? existing : "";
+        }
+        List<String> all = new ArrayList<>(lines.size() + 1);
+        if (existing != null && !existing.isEmpty()) {
+            all.add(existing);
+        }
+        all.addAll(lines);
+        return String.join("\n", all);
     }
 
     /** 结果评价字段：若非 JSON 则作为备注兜底展示。 */

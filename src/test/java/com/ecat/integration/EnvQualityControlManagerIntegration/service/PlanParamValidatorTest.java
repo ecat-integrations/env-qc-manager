@@ -1,16 +1,20 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
+import com.ecat.integration.EnvCalibrationComposerIntegration.StableCriteria;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,6 +51,18 @@ class PlanParamValidatorTest {
 
     private static void assertValid(PlanSaveDto dto, List<String> errors) {
         assertTrue(errors.isEmpty(), dto + " 应合法，实际错误: " + errors);
+    }
+
+    /** 最小合法计划夹具（名称/DAILY 调度/指定类型/仪器列表齐备），时长覆盖用例的基底。 */
+    private static PlanSaveDto base(String qcType, String... instruments) {
+        PlanSaveDto dto = new PlanSaveDto();
+        dto.setPlanName("城区站零点计划");
+        dto.setQcType(qcType);
+        dto.setInstruments(Arrays.asList(instruments));
+        dto.setScheduleType("DAILY");
+        dto.setHour(2);
+        dto.setMinute(0);
+        return dto;
     }
 
     // ---------- 基线与名称 ----------
@@ -441,7 +457,7 @@ class PlanParamValidatorTest {
 
     @Test
     void durationOverrideWhitelistedPositiveIntValid() {
-        base.setDurationOverrides(Collections.singletonMap("stableTimeSeconds", 600));
+        base.setDurationOverrides(Collections.singletonMap("stableMaxWaitSeconds", 600));
         assertValid(base, validate(base));
     }
 
@@ -453,8 +469,8 @@ class PlanParamValidatorTest {
 
     @Test
     void durationOverrideZeroValueRejected() {
-        base.setDurationOverrides(Collections.singletonMap("sampleCount", 0));
-        assertTrue(validate(base).contains("时长参数 sampleCount 必须是正整数（秒）"));
+        base.setDurationOverrides(Collections.singletonMap("stableWindowSize", 0));
+        assertTrue(validate(base).contains("时长参数 stableWindowSize 必须是正整数（秒）"));
     }
 
     @Test
@@ -471,6 +487,131 @@ class PlanParamValidatorTest {
         base.setDurationOverrides(Collections.singletonMap("multiPointPercents",
                 Arrays.asList(0.5, 0.5)));
         assertTrue(validate(base).contains("multiPointPercents 必须是 0~1 严格升序、至少 2 项的序列"));
+    }
+
+    // ---------- 废弃键拒收与稳定度规则（与 composer 同规则前置拦截） ----------
+
+    @Test
+    void deprecatedKeys_rejectedWithReplacementHint() {
+        // 废弃键拒收：替代键与无替代两种文案；未知键不被 fromKey 吞掉，由白名单报出
+        PlanSaveDto dto = base("zero_check", "SO2");
+        dto.setDurationOverrides(Collections.singletonMap("stableTimeSeconds", 1280));
+        assertEquals(Collections.singletonList("时长参数 stableTimeSeconds 已废弃（取数改为稳定即停），请改用 stableMaxWaitSeconds"), validate(dto));
+        for (String key : new String[]{"sampleCount", "sampleIntervalSeconds", "verificationStableTimeSeconds", "verificationSampleCount"}) {
+            PlanSaveDto d = base("zero_check", "SO2");
+            d.setDurationOverrides(Collections.singletonMap(key, 3));
+            assertEquals(Collections.singletonList("时长参数 " + key + " 已废弃（瞬时采样已移除，无替代键）"), validate(d), key);
+        }
+        PlanSaveDto unknown = base("zero_check", "SO2");
+        unknown.setDurationOverrides(Collections.singletonMap("nope", 3));
+        assertEquals(Collections.singletonList("时长参数不在白名单内: nope"), validate(unknown));
+    }
+
+    @Test
+    void stableRules_matchComposerStableCriteriaRules_onBoundaryTable() {
+        // 对拍：{t, x, poll, grace, 期望接受}——qcm 的接受/拒绝须与 composer StableCriteria.of 逐例一致。
+        // grace∈[poll, 15) 区间（如 poll=1、grace=5）暂不可进对拍表：m2 已装 composer 5.0.0 尚无
+        // 物化下界（放行）而 qcm 已加下界（拒绝），composer 下界随其发版落 m2 后两侧同拒；
+        // 回补时须同步升 qcm pom 对 composer 的依赖版本（现钉死 5.0.0，composer 发版必升版），
+        // 否则对拍仍解析到 m2 旧 jar、「两侧同拒」不会自动成真。
+        // qcm 侧该区间的拒绝由 minuteDataGraceSeconds_belowReadinessFloorRejected 专用用例锁定。
+        // 原宽限取等行 {1280,5,5,5} 改为 {1280,5,15,15}：grace=5 已低于物化下界（qcm 拒），取等
+        // 边界改在下界 15 上覆盖（grace=poll=15，两侧皆放行，composer 加下界前后行为不变）
+        Object[][] table = {
+            {1280, 5, 5, 60, true}, {430, 5, 5, 60, true}, {429, 5, 5, 60, false}, {1280, 20, 5, 60, false},
+            {1280, 1, 5, 60, false}, {1280, 5, 5, 2000, false}, {1280, 5, 60, 30, false}, {1280, 5, 15, 15, true}};
+        for (Object[] row : table) {
+            int t = (Integer) row[0], x = (Integer) row[1], poll = (Integer) row[2], grace = (Integer) row[3];
+            PlanSaveDto dto = base("zero_check", "SO2");
+            Map<String, Object> ov = new HashMap<>();
+            ov.put("stableMaxWaitSeconds", t);
+            ov.put("stableWindowSize", x);
+            ov.put("minuteDataPollSeconds", poll);
+            ov.put("minuteDataGraceSeconds", grace);
+            dto.setDurationOverrides(ov);
+            boolean qcmAccepts = validate(dto).isEmpty();
+            boolean composerAccepts;
+            try {
+                StableCriteria.of(Duration.ofSeconds(t), x, 1f, Duration.ofSeconds(poll), Duration.ofSeconds(grace), Instant.EPOCH);
+                composerAccepts = true;
+            } catch (IllegalArgumentException e) {
+                composerAccepts = false;
+            }
+            assertEquals(composerAccepts, qcmAccepts, "两侧校验须逐例一致: " + Arrays.toString(row));
+        }
+        PlanSaveDto low = base("zero_check", "SO2");
+        low.setDurationOverrides(Collections.singletonMap("stableMaxWaitSeconds", 429));
+        assertEquals(Collections.singletonList("stableMaxWaitSeconds 须不小于 stableWindowSize×60 + 70 + minuteDataGraceSeconds（=430），实际 429"), validate(low));
+        PlanSaveDto bigWindow = base("zero_check", "SO2");
+        bigWindow.setDurationOverrides(Collections.singletonMap("stableWindowSize", 20));
+        assertEquals(Collections.singletonList("stableMaxWaitSeconds 须不小于 stableWindowSize×60 + 70 + minuteDataGraceSeconds（=1330），实际 1280"), validate(bigWindow),
+                "只改条数时按默认 t 判——下限随条数变");
+    }
+
+    @Test
+    void minuteDataGraceSeconds_belowReadinessFloorRejected_aboveFloorAndDefaultValid() {
+        // 短基线形态（poll=1、grace=5）过「宽限 ≥ 查询间隔」，但低于物化下界：已关闭分钟的就绪截止
+        // （窗口终点+宽限）早于 ADM 最早物化时点，缺数失败纯算术必败——qcm 前置校验须拒绝，
+        // 消息点名 minuteDataGraceSeconds、下界 15 秒与 ADM 物化依赖
+        PlanSaveDto low = base("zero_check", "SO2");
+        Map<String, Object> ov = new HashMap<>();
+        ov.put("minuteDataPollSeconds", 1);
+        ov.put("minuteDataGraceSeconds", 5);
+        low.setDurationOverrides(ov);
+        List<String> errors = validate(low);
+        assertTrue(errors.stream().anyMatch(e -> e.contains("minuteDataGraceSeconds") && e.contains("15") && e.contains("物化")),
+                "应报分钟就绪宽限物化下界，实际: " + errors);
+        // 下界取等放行、高于下界放行、缺省 60 不受影响
+        PlanSaveDto floor = base("zero_check", "SO2");
+        floor.setDurationOverrides(Collections.singletonMap("minuteDataGraceSeconds", 15));
+        assertValid(floor, validate(floor));
+        PlanSaveDto above = base("zero_check", "SO2");
+        above.setDurationOverrides(Collections.singletonMap("minuteDataGraceSeconds", 20));
+        assertValid(above, validate(above));
+        assertValid(base("zero_check", "SO2"), validate(base("zero_check", "SO2")));
+    }
+
+    @Test
+    void verificationRules_matchComposer_onlyForCalibratingTypes() {
+        for (Object[] row : new Object[][]{{300, 2, true}, {250, 2, true}, {249, 2, false}, {300, 1, false}}) {
+            PlanSaveDto dto = base("span_check", "SO2");
+            dto.setConcentrationPpb(new BigDecimal("400"));
+            Map<String, Object> ov = new HashMap<>();
+            ov.put("verificationMaxWaitSeconds", row[0]);
+            ov.put("verificationWindowSize", row[1]);
+            dto.setDurationOverrides(ov);
+            boolean qcmAccepts = validate(dto).isEmpty();
+            boolean composerAccepts;
+            try {   // 复测段对拍同式：poll/宽限取 qcm 默认 5/60，下限 = x×60 + 70 + 宽限
+                StableCriteria.of(Duration.ofSeconds((Integer) row[0]), (Integer) row[1], 1f,
+                        Duration.ofSeconds(5), Duration.ofSeconds(60), Instant.EPOCH);
+                composerAccepts = true;
+            } catch (IllegalArgumentException e) {
+                composerAccepts = false;
+            }
+            assertEquals(composerAccepts, qcmAccepts, Arrays.toString(row));
+        }
+        PlanSaveDto bad = base("zero_check", "SO2");
+        bad.setDurationOverrides(Collections.singletonMap("verificationMaxWaitSeconds", 200));
+        assertEquals(Collections.singletonList("verificationMaxWaitSeconds 须不小于 verificationWindowSize×60 + 70 + minuteDataGraceSeconds（=250），实际 200"), validate(bad));
+    }
+
+    @Test
+    void stableThresholdPpb_acceptsPositiveNumber_rejectsZeroNegativeAndNonNumber() {
+        PlanSaveDto ok = base("zero_check", "SO2");
+        ok.setDurationOverrides(Collections.singletonMap("stableThresholdPpb", 0.5));
+        assertValid(ok, validate(ok));
+        PlanSaveDto big = base("zero_check", "NO2");
+        big.setDurationOverrides(Collections.singletonMap("stableThresholdPpb", 2L));
+        assertValid(big, validate(big));
+        for (Object badValue : new Object[]{0, -1, "abc"}) {
+            PlanSaveDto bad = base("zero_check", "SO2");
+            bad.setDurationOverrides(Collections.singletonMap("stableThresholdPpb", badValue));
+            assertEquals(Collections.singletonList("stableThresholdPpb 必须是大于 0 的数值"), validate(bad));
+        }
+        PlanSaveDto multi = multiZeroBase("SO2", "CO");
+        multi.setDurationOverrides(Collections.singletonMap("stableMaxWaitSeconds", 1280));
+        assertValid(multi, validate(multi));                           // 多仪器零点可用稳定度键
     }
 
     @Test
@@ -645,7 +786,7 @@ class PlanParamValidatorTest {
     void multiZeroCheckWithConcentrationRejected() {
         PlanSaveDto dto = multiZeroBase("SO2");
         dto.setConcentrationPpb(BigDecimal.valueOf(400));
-        assertTrue(validate(dto).contains("多仪器零点质控无需标气浓度（concentrationPpb 须为空）"));
+        assertTrue(validate(dto).contains("多仪器零点类型无需标气浓度（concentrationPpb 须为空）"));
     }
 
     @Test
@@ -667,12 +808,9 @@ class PlanParamValidatorTest {
         PlanSaveDto dto = multiZeroBase("SO2", "CO");
         dto.setDurationOverrides(new java.util.HashMap<String, Object>() {{
             put("commandDelaySeconds", 2);
-            put("stableTimeSeconds", 1280);
-            put("sampleCount", 3);
-            put("sampleIntervalSeconds", 30);
+            put("stableMaxWaitSeconds", 1280);
+            put("stableWindowSize", 3);
             put("calibrationTimeSeconds", 61);
-            put("verificationStableTimeSeconds", 30);
-            put("verificationSampleCount", 3);
             put("zeroGasOpenDelaySeconds", 3);
             put("recoveryDelaySeconds", 60);
         }});
@@ -685,7 +823,7 @@ class PlanParamValidatorTest {
         dto.setDurationOverrides(new java.util.HashMap<String, Object>() {{
             put("precisionRounds", 6);
         }});
-        assertTrue(validate(dto).contains("多仪器零点质控仅支持零点类时长参数: precisionRounds"));
+        assertTrue(validate(dto).contains("多仪器零点类型仅支持零点类时长参数: precisionRounds"));
     }
 
     @Test
@@ -710,5 +848,71 @@ class PlanParamValidatorTest {
         assertEquals(4, assembled.getInstruments().size());
         // 校准策略列随装配透传（multi 分支落 flowParams.calibrationPolicy，NULL=STANDARD）
         assertEquals("CALIBRATE_LOW_DRIFT", assembled.getCalibrationPolicy());
+    }
+
+    // ---------- 只检查类型（zero_check_only / span_check_only / multi_zero_check_only）：合法形态放行，策略与校准段键拒收 ----------
+
+    @Test
+    void checkOnly_typesAcceptedWithValidShape() {
+        PlanSaveDto zero = base("zero_check_only", "SO2");
+        assertValid(zero, validate(zero));
+        PlanSaveDto span = base("span_check_only", "SO2");
+        span.setConcentrationPpb(new BigDecimal("400"));
+        assertValid(span, validate(span));
+        PlanSaveDto multi = base("multi_zero_check_only", "SO2", "CO");
+        assertValid(multi, validate(multi));
+    }
+
+    @Test
+    void checkOnly_rejectsPolicyAndCalibrationSegmentKeys() {
+        for (String type : new String[]{"zero_check_only", "span_check_only", "multi_zero_check_only"}) {
+            PlanSaveDto withPolicy = base(type, "SO2");
+            withPolicy.setCalibrationPolicy("CALIBRATE_LOW_DRIFT");
+            assertTrue(validate(withPolicy).stream().anyMatch(e -> e.contains("只检查类型不执行校准，不接受校准策略")), type);
+            for (String key : new String[]{"calibrationTimeSeconds", "verificationMaxWaitSeconds", "verificationWindowSize"}) {
+                PlanSaveDto withKey = base(type, "SO2");
+                Map<String, Object> overrides = new HashMap<>();
+                overrides.put(key, 60);
+                withKey.setDurationOverrides(overrides);
+                List<String> errors = validate(withKey);
+                assertTrue(errors.stream().anyMatch(e -> e.equals("只检查类型无校准段，不接受校准段时长参数: " + key)), type + "/" + key + " → " + errors);
+            }
+        }
+    }
+
+    @Test
+    void spanCheckOnly_requiresConcentration_multiZeroCheckOnly_rejectsIt() {
+        PlanSaveDto span = base("span_check_only", "SO2");
+        assertTrue(validate(span).contains("该质控类型必须填写标气浓度（ppb，>0）"));
+        PlanSaveDto multi = base("multi_zero_check_only", "SO2");
+        multi.setConcentrationPpb(new BigDecimal("400"));
+        assertTrue(validate(multi).stream().anyMatch(e -> e.contains("无需标气浓度")), validate(multi).toString());
+        // 多仪器只检查的时长键子集与多仪器检查同口径
+        PlanSaveDto multiBad = base("multi_zero_check_only", "SO2");
+        multiBad.setDurationOverrides(Collections.singletonMap("gptTimeSeconds", 60));
+        assertTrue(validate(multiBad).stream().anyMatch(e -> e.contains("仅支持零点类时长参数")), validate(multiBad).toString());
+    }
+
+    // ---------- 人工录入零点漂移（仅跨度族可设，零点任务没有「减零点」语义） ----------
+
+    @Test
+    void zeroResponseManualPpb_onlySpanFamilyAndFinite() {
+        PlanSaveDto span = base("span_check", "SO2");
+        span.setConcentrationPpb(new BigDecimal("400"));
+        span.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        assertValid(span, validate(span));
+        PlanSaveDto only = base("span_check_only", "SO2");         // 跨度检查（只检查）同属跨度族 → 合法
+        only.setConcentrationPpb(new BigDecimal("400"));
+        only.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        assertValid(only, validate(only));
+        for (String type : new String[]{"zero_check", "multi_check", "precision_check", "audit_span_check"}) {
+            PlanSaveDto other = base(type, "SO2");
+            other.setZeroResponseManualPpb(new BigDecimal("0.5"));
+            assertTrue(validate(other).contains("设备零点漂移仅跨度类质控可设置"), type + " → " + validate(other));
+        }
+        // validateExecutionParams（SDK 直接触发）与计划保存同口径
+        PlanSaveDto remote = base("zero_check", "SO2");
+        remote.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        assertTrue(validator.validateExecutionParams(remote).contains("设备零点漂移仅跨度类质控可设置"));
     }
 }

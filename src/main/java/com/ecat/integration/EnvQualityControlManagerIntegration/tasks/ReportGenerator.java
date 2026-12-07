@@ -50,6 +50,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.LongFunction;
 
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.recordCreatorRef;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.ACCURACY_CHECK;
@@ -57,8 +58,6 @@ import static com.ecat.integration.EnvQualityControlManagerIntegration.util.Qual
 import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.CONVERSION_CHECK;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.MULTI_CHECK;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.PRECISION_CHECK;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.SPAN_CHECK;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.ZERO_CHECK;
 
 /**
  * ReportGenerator：质控报告生成编排基类（G-STRUCT-3 拆分后的主类）。
@@ -498,8 +497,9 @@ public class ReportGenerator {
         for (QcmRecord recordResult : recordResults) {
             try {
                 // 未成功的质控记录不生成质控报告，而在质控记录里溯查原因，并记录在质控记录表里
-                if (recordResult.getQualityControlType().equals(ZERO_CHECK.getCode())
-                        || recordResult.getQualityControlType().equals(SPAN_CHECK.getCode())) {
+                // 零跨线按落库码取族（检查及校准 0/1、只检查 8/9），族定义收口在 QualityControlTypeEnum
+                QualityControlTypeEnum t = QualityControlTypeEnum.fromCode(recordResult.getQualityControlType());
+                if (t != null && (t.isZeroFamily() || t.isSpanFamily())) {
                     // 分参数 放入零跨时间线，等待滑动时间窗口处理零跨聚合
                     String param = recordResult.getParameter();
                     if (zeroSpanLineMap.containsKey(param)) {
@@ -552,19 +552,34 @@ public class ReportGenerator {
                 byDay.computeIfAbsent(day, d -> new ArrayList<>()).add(r);
             }
             for (Map.Entry<LocalDate, List<QcmRecord>> dayEntry : byDay.entrySet()) {
-                List<QcmRecord> chosen = ZeroSpanDayPairSelector.select(dayEntry.getValue());
-                if (chosen.isEmpty()) {
-                    continue;
+                try {
+                    // 顺序规则下配对零点按 zero_record_id 解析，生成窗未含配对零点时查库取回
+                    List<QcmRecord> chosen = ZeroSpanDayPairSelector.select(dayEntry.getValue(),
+                            recordsService::selectQcmRecordById);
+                    if (chosen.isEmpty()) {
+                        continue;
+                    }
+                    reports.add(new GenZeroAndSpanReport(core, dayEntry.getKey(), chosen, devicePrefetch).getReport());
+                } catch (RuntimeException e) {
+                    // 逐日隔离：单日坏数据（分钟键非法时刻/快照缺失/选择器抛点）只弃该日并留痕，
+                    // 不让整窗报告中断且每次调度复现；构造器内的硬抛语义不动（坏数据仍要暴露）
+                    logger.warn("Generate zeroSpan report failed, skip day. param={}, day={}, reason: {}",
+                            entry.getKey(), dayEntry.getKey(), e.getMessage());
                 }
-                reports.add(new GenZeroAndSpanReport(core, dayEntry.getKey(), chosen, devicePrefetch).getReport());
             }
         }
 
-        // 遍历auditSpanLineMap的各个参数，处理人工核查时间线上的所有跨度质控
+        // 遍历auditSpanLineMap的各个参数，处理人工核查时间线上的所有跨度质控（逐参数隔离，理由同零跨逐日）
         for (Map.Entry<String, List<QcmRecord>> entry : auditSpanLineMap.entrySet()) {
             List<QcmRecord> auditSpanLine = entry.getValue();
-            if (!auditSpanLine.isEmpty()) {
+            if (auditSpanLine.isEmpty()) {
+                continue;
+            }
+            try {
                 reports.add(new GenAuditSpanReport(core, auditSpanLine, devicePrefetch).getReport());
+            } catch (RuntimeException e) {
+                logger.warn("Generate auditSpan report failed, skip param. param={}, reason: {}",
+                        entry.getKey(), e.getMessage());
             }
         }
 
@@ -582,8 +597,11 @@ public class ReportGenerator {
 
     /**
      * 单条成功质控记录的报告预览数据（与定时任务 Gen* 报表生成器同源），供前端「质控结果」弹窗复用。
+     *
+     * @param recordById 按记录 id 查单条（返回 null = 记录已删除），零跨记录经顺序规则解析配对零点用
      */
-    public static Map<String, Object> buildSingleRecordPreviewPayload(EcatCore core, QcmRecord r) {
+    public static Map<String, Object> buildSingleRecordPreviewPayload(EcatCore core, QcmRecord r,
+                                                                      LongFunction<QcmRecord> recordById) {
         Objects.requireNonNull(core, "core");
         Objects.requireNonNull(r, "record");
         if (r.getStartTime() == null) {
@@ -592,8 +610,12 @@ public class ReportGenerator {
         LocalDate day = r.getStartTime().atZone(DateTimeUtils.getZone()).toLocalDate();
         String qcType = r.getQualityControlType();
         Object gen;
-        if (ZERO_CHECK.getCode().equals(qcType) || SPAN_CHECK.getCode().equals(qcType)) {
-            gen = new GenZeroAndSpanReport(core, day, Collections.singletonList(r));
+        // 预览分派与日聚合同口径：按落库码取族，只检查记录走同一张零跨表；
+        // 零跨分支与日循环同走顺序规则，带配对来源的跨度按 id 解析零点，预览与生成的报告行为一致
+        QualityControlTypeEnum t = QualityControlTypeEnum.fromCode(qcType);
+        if (t != null && (t.isZeroFamily() || t.isSpanFamily())) {
+            gen = new GenZeroAndSpanReport(core, day,
+                    ZeroSpanDayPairSelector.select(Collections.singletonList(r), recordById));
         } else if (MULTI_CHECK.getCode().equals(qcType)) {
             gen = new GenMultiCheckReport(core, r);
         } else if (PRECISION_CHECK.getCode().equals(qcType)) {

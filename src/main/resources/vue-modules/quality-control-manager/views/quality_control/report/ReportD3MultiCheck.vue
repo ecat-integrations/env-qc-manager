@@ -17,19 +17,20 @@
         <td>标气来源及编号</td>
         <td :colspan="instrumentMetaColspan">{{ info.gas_source }} {{ info.gas_no }}</td>
         <td>标气浓度</td>
-        <td colspan="2">{{ info.gas_concentration }}</td>
+        <td colspan="2">{{ formatReportValue(info, 'gas_concentration') }}</td>
       </tr>
 
       <tr>
         <th>通入仪器标气浓度</th>
         <td v-for="(concentration, index) in (reportData.gas_concentrations_input || [])" :key="'c-' + index">
-          {{ concentration }}
+          {{ formatReportListValue(reportData, 'gas_concentrations_input', index) }}
         </td>
       </tr>
       <tr>
         <th>仪器响应值</th>
         <td v-for="(instrument_response, index) in (reportData.instrument_responses || [])" :key="'r-' + index">
-          {{ instrument_response }}
+          {{ formatReportListValue(reportData, 'instrument_responses', index) }}
+          <div v-if="minuteClock((reportData.instrument_responses_minute || [])[index])" class="report-minute-note">{{ minuteClock((reportData.instrument_responses_minute || [])[index]) }}</div>
         </td>
       </tr>
 
@@ -37,9 +38,9 @@
         <td>校准曲线：</td>
         <td :colspan="totalCols - 1">
           公式：{{ reportData.calibration_curve.formula }}<br>
-          a值：{{ reportData.calibration_curve.a }}<br>
-          b值：{{ reportData.calibration_curve.b }}<br>
-          相关系数r：{{ reportData.calibration_curve.r }}
+          a值：{{ formatReportValue(reportData.calibration_curve, 'a') }}<br>
+          b值：{{ formatReportValue(reportData.calibration_curve, 'b') }}<br>
+          相关系数r：{{ formatReportValue(reportData.calibration_curve, 'r') }}
         </td>
       </tr>
 
@@ -66,6 +67,7 @@
 <script setup>
 import { defineProps, computed } from 'vue';
 import { formatReportRemarkDisplay } from './formatReportRemarkDisplay.js';
+import { formatReportValue, formatReportListValue, minuteClock } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {
@@ -96,6 +98,12 @@ const instrumentMetaColspan = computed(() => {
 </script>
 
 <style scoped>
+/* 读数取值分钟小字：读数单元格下方 HH:mm（按串自带偏移的本地时间），无分钟不渲染 */
+.report-minute-note {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
+}
 .report-d3 {
   font-family: Arial, sans-serif;
   position: relative;

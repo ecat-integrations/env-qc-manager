@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -529,8 +530,7 @@ class QcmPlanServiceTest {
         assertEquals(30, result.getPhases().get(0).getEstimatedSeconds());
         assertEquals(750L, result.getTotalEstimatedSeconds());
         assertEquals(120, result.getRecoverySeconds());
-        verify(composer, never()).execute(any(), anyString());
-        verify(composer, never()).execute(any(), anyString(), any());
+        verify(composer, never()).execute(any(), anyString(), any(), any());
         verify(planMapper, never()).insert(any());
     }
 
@@ -586,6 +586,36 @@ class QcmPlanServiceTest {
         assertTrue(result.getPoints().isEmpty());
     }
 
+    @Test
+    void estimateMultiZeroCheckOnlyAcceptsUpToFourInstruments() {
+        // 只检查多仪器与 multi_zero_check 同门：预估开多仪器（1~4 台，与 PlanParamValidator
+        // 多仪器白名单同口径），composer 预估走本类型类名键；5 台超白名单拒绝
+        PlanEstimateDto dto = new PlanEstimateDto();
+        dto.setQcType("multi_zero_check_only");
+        dto.setInstruments(Arrays.asList("SO2", "CO"));
+        when(composer.estimatePhases(eq(ExecutorType.getEnum("air.monitor.calibration.multi_zero_check_only")),
+                anyString(), any()))
+                .thenReturn(Arrays.asList(
+                        new PhaseInfo("check", "同时零点核查", 1050),
+                        new PhaseInfo("recovery", "设备恢复", 120)));
+
+        PlanEstimateResult result = service.estimate(dto);
+
+        verify(composer).estimatePhases(eq(ExecutorType.getEnum("air.monitor.calibration.multi_zero_check_only")),
+                anyString(), any());
+        assertTrue(result.getTotalEstimatedSeconds() > 0);
+        // 码 10 的空表不变量在此钉住（码 7 侧由 estimateMultiZeroCheckAcceptsUpToFourInstruments 钉住）：
+        // 多仪器行无单点语义，若被误并入零点单点分支此断言报警
+        assertTrue(result.getPoints().isEmpty(), "多仪器只检查点位预估保持空表（无单点语义）");
+
+        PlanEstimateDto fiveInstruments = new PlanEstimateDto();
+        fiveInstruments.setQcType("multi_zero_check_only");
+        fiveInstruments.setInstruments(Arrays.asList("SO2", "NO2", "CO", "O3", "SO2"));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.estimate(fiveInstruments));
+        assertTrue(ex.getMessage().contains("1~4 台"));
+    }
+
     // ---------- 预估浓度点（G-REQ-9）+ durationOverrides 透传（G-BUG-16） ----------
 
     @Test
@@ -594,7 +624,7 @@ class QcmPlanServiceTest {
         dto.setQcType("span_check");
         dto.setInstruments(Collections.singletonList("SO2"));
         dto.setConcentrationPpb(java.math.BigDecimal.valueOf(400));
-        dto.setDurationOverrides(Collections.singletonMap("sampleCount", 20));
+        dto.setDurationOverrides(Collections.singletonMap("stableWindowSize", 20));
         when(composer.estimatePhases(eq(ExecutorType.getEnum("air.monitor.calibration.span_check")),
                 eq("so2"), any())).thenReturn(Collections.emptyList());
 
@@ -603,7 +633,7 @@ class QcmPlanServiceTest {
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass((Class) Map.class);
         verify(composer).estimatePhases(eq(ExecutorType.getEnum("air.monitor.calibration.span_check")),
                 eq("so2"), captor.capture());
-        assertEquals(20, captor.getValue().get("sampleCount"));
+        assertEquals(20, captor.getValue().get("stableWindowSize"));
         assertEquals(400f, captor.getValue().get("spanConcentrationPpb"));
     }
 
@@ -701,6 +731,35 @@ class QcmPlanServiceTest {
         assertEquals("ppb", result.getPoints().get(0).getUnit());
     }
 
+    @Test
+    void estimateCheckOnlyZeroAndSpanSinglePointSameAsCalibrating() {
+        // 只检查单气类型与检查及校准同点位语义：零点只检查单点 0、跨度只检查单点落
+        // 计划浓度（flowParams 归一值）；均不调 composer 点位预估
+        PlanEstimateDto zeroDto = new PlanEstimateDto();
+        zeroDto.setQcType("zero_check_only");
+        zeroDto.setInstruments(Collections.singletonList("SO2"));
+        when(composer.estimatePhases(any(), anyString(), any())).thenReturn(Collections.emptyList());
+
+        PlanEstimateResult zero = service.estimate(zeroDto);
+
+        assertEquals(1, zero.getPoints().size());
+        assertEquals(0.0d, zero.getPoints().get(0).getConcentrationPpb(), 1e-9);
+        verify(composer, never()).estimatePoints(any(), anyString(), any());
+
+        PlanEstimateDto spanDto = new PlanEstimateDto();
+        spanDto.setQcType("span_check_only");
+        spanDto.setInstruments(Collections.singletonList("SO2"));
+        spanDto.setConcentrationPpb(java.math.BigDecimal.valueOf(400));
+
+        PlanEstimateResult span = service.estimate(spanDto);
+
+        assertEquals(1, span.getPoints().size());
+        assertNull(span.getPoints().get(0).getPercent());
+        assertEquals(400.0d, span.getPoints().get(0).getConcentrationPpb(), 1e-9);
+        assertEquals("400", span.getPoints().get(0).getDisplayValue());
+        assertEquals("ppb", span.getPoints().get(0).getUnit());
+    }
+
     // ---------- 分页容器契约：PageHelper Page（承载 COUNT total）必须穿透 service 富化层 ----------
 
     /**
@@ -728,5 +787,41 @@ class QcmPlanServiceTest {
 
     private static void assertTrue(boolean condition) {
         org.junit.jupiter.api.Assertions.assertTrue(condition);
+    }
+
+    private static void assertTrue(boolean condition, String message) {
+        org.junit.jupiter.api.Assertions.assertTrue(condition, message);
+    }
+
+    // ---------- 人工录入零点漂移：保存落值 / 编辑清空经 updateAll 全量覆盖落 NULL ----------
+
+    /** 跨度计划夹具（人工录入零点漂移仅跨度族可设，validDto 的 zero_check 不能携带）。 */
+    private static PlanSaveDto spanDto() {
+        PlanSaveDto dto = new PlanSaveDto();
+        dto.setPlanName("城区站跨度计划");
+        dto.setQcType("span_check");
+        dto.setInstruments(Collections.singletonList("SO2"));
+        dto.setScheduleType("DAILY");
+        dto.setHour(3);
+        dto.setMinute(0);
+        dto.setConcentrationPpb(new BigDecimal("400"));
+        return dto;
+    }
+
+    @Test
+    void save_persistsZeroResponseManualPpb_andEditCanClearIt() {
+        PlanSaveDto dto = spanDto();
+        dto.setZeroResponseManualPpb(new BigDecimal("0.5"));
+        service.save(dto, "admin");
+        ArgumentCaptor<QcmPlan> captor = ArgumentCaptor.forClass(QcmPlan.class);
+        verify(planMapper).insert(captor.capture());
+        assertEquals(new BigDecimal("0.5"), captor.getValue().getZeroResponseManualPpb());
+
+        dto.setId(7L);
+        dto.setZeroResponseManualPpb(null);            // 编辑清空
+        when(planMapper.selectById(7L)).thenReturn(planRow(7L, "ACTIVE"));
+        service.save(dto, "admin");
+        verify(planMapper).updateAll(captor.capture());
+        assertNull(captor.getValue().getZeroResponseManualPpb(), "updateAll 全量覆盖须把清空落到 NULL");
     }
 }

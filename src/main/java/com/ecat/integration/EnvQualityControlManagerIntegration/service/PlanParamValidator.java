@@ -1,6 +1,6 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
-import com.ecat.core.Utils.DateTimeUtils;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDurationKey;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,10 +13,10 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -27,43 +27,89 @@ import java.util.Set;
  *
  * <p>时钟注入：ONCE 指定时刻须严格晚于当前时刻（FR-01-13），固定 Clock 保证测试确定性。</p>
  *
- * <p>多仪器扩展位：{@link #MULTI_INSTRUMENT_TYPES} 白名单当前含 multi_zero_check
- * （1~4 台多选），未知质控类型默认拒绝（枚举反查失败即报「不支持的质控类型」，
- * 新枚举加入后自动放行）。</p>
+ * <p>多仪器扩展位：{@link #MULTI_INSTRUMENT_TYPES} 白名单当前含 multi_zero_check 与
+ * multi_zero_check_only（1~4 台多选），未知质控类型默认拒绝（枚举反查失败即报
+ * 「不支持的质控类型」，新枚举加入后自动放行）。</p>
  *
  * @author coffee
  */
 @Service
 public class PlanParamValidator {
 
-    /** 允许多仪器的质控类型（FR-01-27 矩阵）：当前仅 multi_zero_check（1~4 台，允许 1 台）。 */
-    static final Set<String> MULTI_INSTRUMENT_TYPES = new HashSet<>(
-            Collections.singletonList(QualityControlTypeEnum.MULTI_ZERO_CHECK.getName()));
+    /** 允许多仪器的质控类型（FR-01-27 矩阵）：multi_zero_check 与 multi_zero_check_only（1~4 台，允许 1 台）。 */
+    static final Set<String> MULTI_INSTRUMENT_TYPES = new HashSet<>(Arrays.asList(
+            QualityControlTypeEnum.MULTI_ZERO_CHECK.getName(), QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY.getName()));
 
-    /** multi_zero_check 的 durationOverrides 子集（零点类参数，FR-01-27 矩阵：无浓度/无流量/无百分比）。 */
+    /**
+     * 多仪器两类型（multi_zero_check / multi_zero_check_only）的 durationOverrides 子集
+     * （零点类参数，FR-01-27 矩阵：无浓度/无流量/无百分比）；稳定度七键两类型同适用，
+     * 复测键仅校准类适用——只检查类型的校准段键在循环头先行拒收。
+     */
     private static final Set<String> MULTI_ZERO_DURATION_KEYS = new HashSet<>(Arrays.asList(
-            "commandDelaySeconds", "stableTimeSeconds", "sampleCount", "sampleIntervalSeconds",
-            "calibrationTimeSeconds", "verificationStableTimeSeconds", "verificationSampleCount",
-            "zeroGasOpenDelaySeconds", "recoveryDelaySeconds"));
+            "commandDelaySeconds", "calibrationTimeSeconds", "zeroGasOpenDelaySeconds", "recoveryDelaySeconds",
+            "stableMaxWaitSeconds", "stableWindowSize", "stableThresholdPpb",
+            "verificationMaxWaitSeconds", "verificationWindowSize",
+            "minuteDataPollSeconds", "minuteDataGraceSeconds"));
 
     /** 仪器候选闭集（FR-01-28；代码键 NO2 ↔ 展示名 NOx）。 */
     private static final Set<String> INSTRUMENT_CANDIDATES = new HashSet<>(Arrays.asList("SO2", "NO2", "CO", "O3"));
 
     /** 需要绝对浓度（必填 >0 ppb）的类型。 */
     private static final Set<String> CONCENTRATION_REQUIRED_TYPES = new HashSet<>(Arrays.asList(
-            QualityControlTypeEnum.SPAN_CHECK.getName(), QualityControlTypeEnum.AUDIT_SPAN_CHECK.getName()));
+            QualityControlTypeEnum.SPAN_CHECK.getName(), QualityControlTypeEnum.SPAN_CHECK_ONLY.getName(),
+            QualityControlTypeEnum.AUDIT_SPAN_CHECK.getName()));
 
     /** 支持量程百分比序列的类型。 */
     private static final Set<String> POINT_PERCENT_TYPES = new HashSet<>(Arrays.asList(
             QualityControlTypeEnum.MULTI_CHECK.getName(), QualityControlTypeEnum.ACCURACY_CHECK.getName()));
 
-    /** durationOverrides 白名单（01 §6 FR-01-33 参数表 14 键，与 composer flowParams key 同词汇）。 */
+    /**
+     * durationOverrides 白名单（01 §6 FR-01-33 参数表 + 稳定度七键，与 composer flowParams key
+     * 同词汇）：五废弃键已移出，由 {@link #validateDurationOverrides} 经 SdkDurationKey.fromKey
+     * 命中 deprecated 属性先行拒收（替代键文案），未知键仍由本表报「不在白名单内」。
+     */
     private static final Set<String> DURATION_OVERRIDE_KEYS = new HashSet<>(Arrays.asList(
-            "commandDelaySeconds", "stableTimeSeconds", "sampleCount", "sampleIntervalSeconds",
-            "calibrationTimeSeconds", "verificationStableTimeSeconds", "verificationSampleCount",
-            "zeroGasOpenDelaySeconds", "recoveryDelaySeconds",
+            "commandDelaySeconds", "calibrationTimeSeconds", "zeroGasOpenDelaySeconds", "recoveryDelaySeconds",
             "precisionRounds", "conversionRounds", "gptTimeSeconds",
-            "multiPointPercents", "accuracyPointPercents"));
+            "multiPointPercents", "accuracyPointPercents",
+            "stableMaxWaitSeconds", "stableWindowSize", "stableThresholdPpb",
+            "verificationMaxWaitSeconds", "verificationWindowSize",
+            "minuteDataPollSeconds", "minuteDataGraceSeconds"));
+
+    /**
+     * 只检查类型按名拒收的校准段时长键：只检查任务无校准段与复测段，这些键即使命中白名单
+     * 也不会生效，循环内在白名单判断之前先行拒收，杜绝「静默接受不生效参数」。
+     */
+    private static final Set<String> CHECK_ONLY_REJECTED_DURATION_KEYS = new HashSet<>(Arrays.asList(
+            "calibrationTimeSeconds", "verificationMaxWaitSeconds", "verificationWindowSize"));
+
+    /**
+     * 存在校准后复测段的质控类型（零点/跨度/多仪器零点三类校准流程）：复测段稳定度规则只对这些
+     * 类型按覆盖值判；只检查类型复测键在循环头（白名单判断之前）被拒、不参与规则（恒按默认，默认恒合规）。
+     */
+    private static final Set<String> VERIFICATION_SEGMENT_TYPES = new HashSet<>(Arrays.asList(
+            QualityControlTypeEnum.ZERO_CHECK.getName(), QualityControlTypeEnum.SPAN_CHECK.getName(),
+            QualityControlTypeEnum.MULTI_ZERO_CHECK.getName()));
+
+    /** 稳定度取数默认值（与 composer 侧同源；qcm 前置校验不引 composer 类，各自持值）。 */
+    private static final int DEFAULT_STABLE_MAX_WAIT_SECONDS = 1280;
+    private static final int DEFAULT_STABLE_WINDOW_SIZE = 5;
+    private static final int DEFAULT_VERIFICATION_MAX_WAIT_SECONDS = 300;
+    private static final int DEFAULT_VERIFICATION_WINDOW_SIZE = 2;
+    private static final int DEFAULT_MINUTE_DATA_POLL_SECONDS = 5;
+    private static final int DEFAULT_MINUTE_DATA_GRACE_SECONDS = 60;
+
+    /**
+     * 分钟就绪宽限下界（秒），与 composer 的 StableCriteriaRules 同口径（规则改动须两侧同步）：
+     * 15 = ADM 分钟物化触发相位 10s（env-air-device-manager AdmStatRefreshScheduler.java:86/:130，
+     * adm.stat.minute-delay-seconds 缺省 10，minute 物化 task 对齐整分边界 + delay 触发即每分钟 :10
+     * 才跑，见同文件 :194-195）+ 5s 物化执行余量。宽限低于该下界时，已关闭分钟的就绪截止
+     * （窗口终点 + 宽限）早于 ADM 最早物化时点，「分钟数据未就绪」缺数失败纯算术必败——
+     * 设计 3 §3.4 规则 6 要求宽限覆盖「物化触发延迟 + 物化执行」。composer 无从得知站点的
+     * ADM delay 配置，下界只能按其缺省取；站点调大 ADM delay 须同步调大 minuteDataGraceSeconds
+     * （部署说明义务）。
+     */
+    static final int MIN_READINESS_GRACE_SECONDS = 15;
 
     private static final List<String> ONCE_MODES = Arrays.asList("IMMEDIATE", "SCHEDULED");
     private static final List<String> SCHEDULE_TYPES = Arrays.asList("DAILY", "WEEKLY", "MONTHLY", "ONCE", "INTERVAL");
@@ -72,7 +118,7 @@ public class PlanParamValidator {
     private static final Set<String> CALIBRATION_POLICIES = new HashSet<>(Arrays.asList(
             "STANDARD", "CALIBRATE_LOW_DRIFT"));
 
-    /** 可设校准策略的质控类型（03 设计 §3）：零点/跨度/多仪器零点；人工核查与其余类型不适用。 */
+    /** 可设校准策略的质控类型（03 设计 §3）：零点/跨度/多仪器零点；只检查类型在其前被显式拒收，人工核查与其余类型不适用。 */
     private static final Set<String> POLICY_APPLICABLE_TYPES = new HashSet<>(Arrays.asList(
             QualityControlTypeEnum.ZERO_CHECK.getName(), QualityControlTypeEnum.SPAN_CHECK.getName(),
             QualityControlTypeEnum.MULTI_ZERO_CHECK.getName()));
@@ -111,6 +157,7 @@ public class PlanParamValidator {
         validatePointPercents(dto, qcEnum, errors);
         validateFlowRate(dto, qcEnum, errors);
         validateDurationOverrides(dto, qcEnum, errors);
+        validateZeroResponseManualPpb(dto, qcEnum, errors);
         validateCalibrationPolicy(dto, qcEnum, errors);
         validateSameDayPriority(dto, errors);
         validateWindow(dto, errors);
@@ -118,9 +165,10 @@ public class PlanParamValidator {
     }
 
     /**
-     * 执行参数子域校验（SDK 直接触发，FR-03-17）：只跑与「一次执行」相关的六个字段组
-     * （类型/仪器矩阵/浓度/量程百分比/流量/时长覆盖），计划保存域字段（名称/调度/有效期）不参与——
-     * 与 {@link #validate(PlanSaveDto)} 共享同一组私有规则，保证 REST 与 SDK 拒绝口径一致。
+     * 执行参数子域校验（SDK 直接触发，FR-03-17）：只跑与「一次执行」相关的七个字段组
+     * （类型/仪器矩阵/浓度/量程百分比/流量/时长覆盖/设备零点漂移（仅跨度族）），计划保存域字段
+     * （名称/调度/有效期）不参与——与 {@link #validate(PlanSaveDto)} 共享同一组私有规则，
+     * 保证 REST 与 SDK 拒绝口径一致。
      */
     public List<String> validateExecutionParams(PlanSaveDto dto) {
         List<String> errors = new ArrayList<>();
@@ -134,6 +182,7 @@ public class PlanParamValidator {
         validatePointPercents(dto, qcEnum, errors);
         validateFlowRate(dto, qcEnum, errors);
         validateDurationOverrides(dto, qcEnum, errors);
+        validateZeroResponseManualPpb(dto, qcEnum, errors);
         return errors;
     }
 
@@ -269,14 +318,14 @@ public class PlanParamValidator {
         }
     }
 
-    /** 浓度：span/audit 必填 >0；multi_zero_check 必须空（零点任务无标气浓度语义）；其余提供时须 >0。 */
+    /** 浓度：span/audit/span_check_only 必填 >0；多仪器两类型必须空（零点任务无标气浓度语义）；其余提供时须 >0。 */
     private void validateConcentration(PlanSaveDto dto, QualityControlTypeEnum qcEnum, List<String> errors) {
         if (qcEnum == null) {
             return;
         }
         BigDecimal conc = dto.getConcentrationPpb();
-        if (conc != null && qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK) {
-            errors.add("多仪器零点质控无需标气浓度（concentrationPpb 须为空）");
+        if (conc != null && qcEnum.isZeroFamily() && MULTI_INSTRUMENT_TYPES.contains(qcEnum.getName())) {
+            errors.add("多仪器零点类型无需标气浓度（concentrationPpb 须为空）");
             return;
         }
         boolean required = CONCENTRATION_REQUIRED_TYPES.contains(qcEnum.getName());
@@ -336,21 +385,35 @@ public class PlanParamValidator {
         }
     }
 
-    /** 时长覆盖：key ∈ 14 键白名单；multi_zero_check 仅零点类子集；数值键正整数秒（≥1）；两个百分比键走序列规则。 */
+    /**
+     * 时长覆盖：循环内次序固定——①废弃键拒收（fromKey 命中 deprecated 属性，消息含替代键）
+     * → ②只检查类型拒绝校准段键 → ③白名单 → ④多仪器子集 → ⑤百分比序列 →
+     * ⑥单键类型（阈值键为大于 0 的有限数，其余正整数秒）；循环后跑稳定度组合规则，平铺不嵌套。
+     */
     private void validateDurationOverrides(PlanSaveDto dto, QualityControlTypeEnum qcEnum, List<String> errors) {
         Map<String, Object> overrides = dto.getDurationOverrides();
         if (overrides == null) {
             return;
         }
-        boolean multiZero = qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK;
+        boolean multiInstrument = qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK
+                || qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY;
         for (Map.Entry<String, Object> e : overrides.entrySet()) {
             String key = e.getKey();
+            Optional<SdkDurationKey> sdkKey = SdkDurationKey.fromKey(key);
+            if (sdkKey.isPresent() && sdkKey.get().isDeprecated()) {
+                errors.add(deprecatedDurationKeyMessage(key));
+                continue;
+            }
+            if (qcEnum != null && isCheckOnly(qcEnum) && CHECK_ONLY_REJECTED_DURATION_KEYS.contains(key)) {
+                errors.add("只检查类型无校准段，不接受校准段时长参数: " + key);
+                continue;
+            }
             if (!DURATION_OVERRIDE_KEYS.contains(key)) {
                 errors.add("时长参数不在白名单内: " + key);
                 continue;
             }
-            if (multiZero && !MULTI_ZERO_DURATION_KEYS.contains(key)) {
-                errors.add("多仪器零点质控仅支持零点类时长参数: " + key);
+            if (multiInstrument && !MULTI_ZERO_DURATION_KEYS.contains(key)) {
+                errors.add("多仪器零点类型仅支持零点类时长参数: " + key);
                 continue;
             }
             Object value = e.getValue();
@@ -360,10 +423,117 @@ public class PlanParamValidator {
                 }
                 continue;
             }
+            if ("stableThresholdPpb".equals(key)) {
+                // Number 且有限且 > 0（可非整数）；NaN 与任何值比较均为 false，用 !(…) 形态防漏
+                if (!(value instanceof Number) || !Double.isFinite(((Number) value).doubleValue())
+                        || ((Number) value).doubleValue() <= 0) {
+                    errors.add("stableThresholdPpb 必须是大于 0 的数值");
+                }
+                continue;
+            }
             if (!(value instanceof Integer) || (Integer) value < 1) {
                 errors.add("时长参数 " + key + " 必须是正整数（秒）");
             }
         }
+        validateStableCriteria(overrides, qcEnum, errors);
+    }
+
+    /**
+     * 人工录入零点漂移：仅跨度族计划可设（零点任务没有「减零点」语义）；有值即有限数
+     * （BigDecimal 无 NaN，非数值在反序列化层已拒）。qcEnum 为 null（未知类型）时不动，
+     * 类型未知本身已由 validateQcType 报错。
+     */
+    private void validateZeroResponseManualPpb(PlanSaveDto dto, QualityControlTypeEnum qcEnum, List<String> errors) {
+        if (qcEnum == null || dto.getZeroResponseManualPpb() == null) {
+            return;
+        }
+        if (!qcEnum.isSpanFamily()) {
+            errors.add("设备零点漂移仅跨度类质控可设置");
+        }
+    }
+
+    /** 废弃键拒收文案：stableTimeSeconds 有替代键，其余瞬时采样键无替代。 */
+    private static String deprecatedDurationKeyMessage(String key) {
+        if ("stableTimeSeconds".equals(key)) {
+            return "时长参数 " + key + " 已废弃（取数改为稳定即停），请改用 stableMaxWaitSeconds";
+        }
+        return "时长参数 " + key + " 已废弃（瞬时采样已移除，无替代键）";
+    }
+
+    /**
+     * 稳定度组合规则（与 composer StableCriteriaRules 同款前置拦截，规则改动须两侧同步）：
+     * 各键按「覆盖值否则默认」取有效值后逐条判——主段 maxWait ≥ 条数×60 + 70 + 宽限（60 为
+     * 分钟对齐滞后、10 为物化触发相位，下限随有效值算出写进消息）、条数 ≥ 2、宽限 ≥ 查询间隔、
+     * 宽限 ≥ 物化下界 {@link #MIN_READINESS_GRACE_SECONDS}（已关闭分钟行最早在「分钟关闭 +
+     * 物化触发相位 10s + 物化执行」后才可查，短于该下界的宽限必然先判缺数）；
+     * 复测段同式，只对存在复测段的校准类类型判（复测键对其余类型无语义）。阈值 > 0 与查询
+     * 间隔 ≥ 1 由循环单键类型检查兜住，此处不重复。
+     */
+    private void validateStableCriteria(Map<String, Object> overrides, QualityControlTypeEnum qcEnum, List<String> errors) {
+        if (qcEnum == null) {
+            return;
+        }
+        int stableMaxWait = intValueOrDefault(overrides, "stableMaxWaitSeconds", DEFAULT_STABLE_MAX_WAIT_SECONDS);
+        int stableWindow = intValueOrDefault(overrides, "stableWindowSize", DEFAULT_STABLE_WINDOW_SIZE);
+        int pollSeconds = intValueOrDefault(overrides, "minuteDataPollSeconds", DEFAULT_MINUTE_DATA_POLL_SECONDS);
+        int graceSeconds = intValueOrDefault(overrides, "minuteDataGraceSeconds", DEFAULT_MINUTE_DATA_GRACE_SECONDS);
+        int stableMinWait = stableWindow * 60 + 70 + graceSeconds;
+        if (stableMaxWait < stableMinWait) {
+            errors.add("stableMaxWaitSeconds 须不小于 stableWindowSize×60 + 70 + minuteDataGraceSeconds（="
+                    + stableMinWait + "），实际 " + stableMaxWait);
+        }
+        if (stableWindow < 2) {
+            errors.add("stableWindowSize 至少为 2：实际 " + stableWindow);
+        }
+        if (graceSeconds < pollSeconds) {
+            errors.add("minuteDataGraceSeconds 须不小于 minuteDataPollSeconds：实际 " + graceSeconds
+                    + "，要求=≥" + pollSeconds);
+        }
+        // 排在 grace≥poll 之后：宽限与轮询的相对关系先行报出，本条兜住相对关系合法但绝对值不足
+        // 的组合（如 poll=1、grace=5 的短基线形态）——此前该形态过 qcm 前置校验、到 composer
+        // 运行期才失败，计划页得不到即时反馈
+        if (graceSeconds < MIN_READINESS_GRACE_SECONDS) {
+            // 联动句与 composer StableCriteriaRules 同场景消息同口径：ADM delay 是站点侧配置
+            // （adm.stat.minute-delay-seconds），调大后下界 15 的算术前提失效，部署义务须到错误现场可见
+            errors.add("minuteDataGraceSeconds 低于分钟就绪宽限下界 " + MIN_READINESS_GRACE_SECONDS
+                    + " 秒（宽限必须覆盖 ADM 分钟物化触发相位 10 秒与物化执行，否则已关闭分钟必然先判缺数）：实际 "
+                    + graceSeconds + "，要求=≥" + MIN_READINESS_GRACE_SECONDS
+                    + "；站点调大 adm.stat.minute-delay-seconds 时须同步调大 minuteDataGraceSeconds");
+        }
+        if (VERIFICATION_SEGMENT_TYPES.contains(qcEnum.getName())) {
+            int verificationMaxWait = intValueOrDefault(overrides, "verificationMaxWaitSeconds", DEFAULT_VERIFICATION_MAX_WAIT_SECONDS);
+            int verificationWindow = intValueOrDefault(overrides, "verificationWindowSize", DEFAULT_VERIFICATION_WINDOW_SIZE);
+            int verificationMinWait = verificationWindow * 60 + 70 + graceSeconds;
+            if (verificationMaxWait < verificationMinWait) {
+                errors.add("verificationMaxWaitSeconds 须不小于 verificationWindowSize×60 + 70 + minuteDataGraceSeconds（="
+                        + verificationMinWait + "），实际 " + verificationMaxWait);
+            }
+            if (verificationWindow < 2) {
+                errors.add("verificationWindowSize 至少为 2：实际 " + verificationWindow);
+            }
+        }
+    }
+
+    /** 覆盖值否则默认；非整数的覆盖值已被循环单键检查报错，此处取默认保证下限计算可进行。 */
+    private static int intValueOrDefault(Map<String, Object> overrides, String key, int defaultValue) {
+        Object value = overrides.get(key);
+        return value instanceof Integer ? (Integer) value : defaultValue;
+    }
+
+    /**
+     * 报告侧「超时说明」读记录参数的有效等待秒数：与校验层同一「覆盖值，缺省取默认」口径，
+     * 默认常量不复制、口径不分叉。overrides 来自 execution_log 根级 params 留痕；
+     * 存量记录无 params（null）= 全按默认。
+     */
+    public static int effectiveStableMaxWaitSeconds(Map<String, Object> overrides) {
+        return overrides == null ? DEFAULT_STABLE_MAX_WAIT_SECONDS
+                : intValueOrDefault(overrides, "stableMaxWaitSeconds", DEFAULT_STABLE_MAX_WAIT_SECONDS);
+    }
+
+    /** 复测段同 {@link #effectiveStableMaxWaitSeconds}：报告超时说明读复测轨迹的配置等待秒数。 */
+    public static int effectiveVerificationMaxWaitSeconds(Map<String, Object> overrides) {
+        return overrides == null ? DEFAULT_VERIFICATION_MAX_WAIT_SECONDS
+                : intValueOrDefault(overrides, "verificationMaxWaitSeconds", DEFAULT_VERIFICATION_MAX_WAIT_SECONDS);
     }
 
     private static boolean isAscendingPercentList(List<?> list) {
@@ -396,9 +566,17 @@ public class PlanParamValidator {
         }
     }
 
+    /** 只检查三类型（不执行校准动作）：校准段时长键与校准策略的拒收判定共用此闭集。 */
+    private static boolean isCheckOnly(QualityControlTypeEnum e) {
+        return e == QualityControlTypeEnum.ZERO_CHECK_ONLY
+                || e == QualityControlTypeEnum.SPAN_CHECK_ONLY
+                || e == QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY;
+    }
+
     /**
-     * 校准策略（03 设计 §3/§7.4）：可空=STANDARD（落库 NULL）；提供时值须在闭集内，
-     * 且类型须属零点/跨度/多仪器零点（人工核查与其余类型不适用——裁决「不适用」而非默认 STANDARD）。
+     * 校准策略（03 设计 §3/§7.4）：可空=STANDARD（落库 NULL）；提供时值须在闭集内；
+     * 只检查类型不执行校准，提供即拒；其余类型须属零点/跨度/多仪器零点
+     * （人工核查与其余类型不适用——裁决「不适用」而非默认 STANDARD）。
      */
     private void validateCalibrationPolicy(PlanSaveDto dto, QualityControlTypeEnum qcEnum, List<String> errors) {
         if (qcEnum == null) {
@@ -410,6 +588,10 @@ public class PlanParamValidator {
         }
         if (!CALIBRATION_POLICIES.contains(policy)) {
             errors.add("校准策略必须是 STANDARD/CALIBRATE_LOW_DRIFT 之一: " + policy);
+            return;
+        }
+        if (isCheckOnly(qcEnum)) {
+            errors.add("只检查类型不执行校准，不接受校准策略: " + qcEnum.getName());
             return;
         }
         if (!POLICY_APPLICABLE_TYPES.contains(qcEnum.getName())) {

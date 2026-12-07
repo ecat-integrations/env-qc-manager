@@ -31,8 +31,9 @@ import java.util.Set;
  * <p>逐行复用 {@link IQcmPlanService#save}（校验/computeNextFire/notifyPlanChanged 单一
  * 事实源），本类只补三件事：</p>
  * <ul>
- *   <li>模板展开默认值：日常 LOW / 周 HIGH、策略统一预填（null 透传=落 NULL=STANDARD）、
- *       跨度浓度按 FlowDefaults 预填（CO 量级不同）、时长走 composer 默认（不预填）；</li>
+ *   <li>模板展开默认值：日常 LOW / 周 HIGH、策略统一预填（null 透传=落 NULL=STANDARD；
+ *       只检查形态不落策略——不校准的任务策略永不生效）、跨度浓度按 FlowDefaults 预填
+ *       （CO 量级不同）、时长走 composer 默认（不预填）；</li>
  *   <li>先全量校验后落库：任一行非法一次抛全量错误（带行号与行名），零 insert；</li>
  *   <li>间隔预警：前一行 预估时长+15 分钟缓冲 覆盖下一行开始时刻（触及
  *       边界=覆盖）→ 非阻断，未携 force 时零落库返回 warnings。预估不可用的行只进
@@ -225,38 +226,71 @@ public class PlanCollectionFactory {
         }
     }
 
+    /**
+     * 校准形态解析（契约 B.2）：空 = 检查及校准（现状行为）；CHECK_ONLY = 只检查——任务
+     * 不执行自动校准，校准策略对其永不生效，静默忽略等于接受一个无效参数，故显式拒绝；
+     * 非法值显式报错不猜。空白串沿本类「空串语义统一」惯例视为未填。
+     */
+    private static boolean checkOnlyMode(CollectionCreateDto dto) {
+        String mode = dto.getCalibrationMode();
+        if (isBlank(mode)) {
+            return false;
+        }
+        switch (mode) {
+            case "CHECK_ONLY":
+                if (!isBlank(dto.getCalibrationPolicy())) {
+                    throw new IllegalArgumentException("只检查集合不接受校准策略");
+                }
+                return true;
+            case "CALIBRATE_IF_NEEDED":
+                return false;
+            default:
+                throw new IllegalArgumentException(
+                        "calibrationMode 必须是 CHECK_ONLY/CALIBRATE_IF_NEEDED 之一: " + mode);
+        }
+    }
+
     /** 模板展开为原子 plan 行（零点 + 逐气跨度，槽位序），并应用稀疏行覆盖。 */
     private List<PlanSaveDto> assembleRows(CollectionCreateDto dto) {
+        boolean checkOnly = checkOnlyMode(dto);
         // 槽位序规整：输入乱序不影响行序、零点行 instruments 序与跨度槽位语义
         List<String> selected = new ArrayList<>(SPAN_SLOTS.keySet());
         selected.retainAll(new HashSet<>(dto.getInstruments()));
         boolean allFour = selected.size() == SPAN_SLOTS.size();
         boolean weekly = "WEEKLY".equals(dto.getTemplate());
         String defaultPriority = weekly ? "HIGH" : "LOW";
+        QualityControlTypeEnum zeroType = checkOnly
+                ? QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY : QualityControlTypeEnum.MULTI_ZERO_CHECK;
+        QualityControlTypeEnum spanType = checkOnly
+                ? QualityControlTypeEnum.SPAN_CHECK_ONLY : QualityControlTypeEnum.SPAN_CHECK;
 
         List<PlanSaveDto> rows = new ArrayList<>();
         PlanSaveDto zero = new PlanSaveDto();
         zero.setPlanName(dto.getCollectionName() + "-" + zeroGasesLabel(selected, allFour) + "-零点");
-        zero.setQcType(QualityControlTypeEnum.MULTI_ZERO_CHECK.getName());
+        zero.setQcType(zeroType.getName());
         zero.setInstruments(selected);
         applySchedule(dto, zero);
         zero.setHour(ZERO_SLOT[0]);
         zero.setMinute(ZERO_SLOT[1]);
         zero.setSameDayPriority(defaultPriority);
-        zero.setCalibrationPolicy(dto.getCalibrationPolicy());
+        if (!checkOnly) {
+            zero.setCalibrationPolicy(dto.getCalibrationPolicy());
+        }
         rows.add(zero);
 
         for (String gas : selected) {
             PlanSaveDto span = new PlanSaveDto();
             span.setPlanName(dto.getCollectionName() + "-" + GAS_DISPLAY_NAMES.get(gas) + "-跨度");
-            span.setQcType(QualityControlTypeEnum.SPAN_CHECK.getName());
+            span.setQcType(spanType.getName());
             span.setInstruments(Collections.singletonList(gas));
             applySchedule(dto, span);
             int[] slot = SPAN_SLOTS.get(gas);
             span.setHour(slot[0]);
             span.setMinute(slot[1]);
             span.setSameDayPriority(defaultPriority);
-            span.setCalibrationPolicy(dto.getCalibrationPolicy());
+            if (!checkOnly) {
+                span.setCalibrationPolicy(dto.getCalibrationPolicy());
+            }
             // 跨度浓度按执行侧默认预填（勾选即出值免逐行手填；CO 量级不同同源 FlowDefaults）
             span.setConcentrationPpb(BigDecimal.valueOf("CO".equals(gas)
                     ? FlowDefaults.DEFAULT_SPAN_CONCENTRATION_PPB_CO
@@ -316,6 +350,13 @@ public class PlanCollectionFactory {
             }
             if (override.getDurationOverrides() != null) {
                 target.setDurationOverrides(override.getDurationOverrides());
+            }
+            // 零点行设置「减零点漂移」自相矛盾（零点任务没有「减零点」语义），拒绝而非静默忽略
+            if (override.getZeroResponseManualPpb() != null) {
+                if (ZERO_ROW_KEY.equals(override.getRowKey())) {
+                    throw new IllegalArgumentException("零点行不支持设备零点漂移");
+                }
+                target.setZeroResponseManualPpb(override.getZeroResponseManualPpb());
             }
         }
     }

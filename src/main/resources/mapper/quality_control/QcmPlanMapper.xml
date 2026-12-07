@@ -18,6 +18,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="pointPercents"    column="point_percents"    />
         <result property="calibrationPolicy"    column="calibration_policy"    />
         <result property="sameDayPriority"    column="same_day_priority"    />
+        <result property="zeroResponseManualPpb"    column="zero_response_manual_ppb"    />
         <result property="planStartTime"    column="plan_start_time"
                 typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
         <result property="planEndTime"    column="plan_end_time"
@@ -38,6 +39,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     <sql id="selectQcmPlanVo">
         select id, plan_name, qc_type, instruments, schedule_type, schedule_config, concentration_ppb,
                flow_rate_lpm, duration_overrides, point_percents, calibration_policy, same_day_priority,
+               zero_response_manual_ppb,
                plan_start_time, plan_end_time,
                status, next_fire_time, last_fire_time,
                created_by, updated_by, create_time, update_time
@@ -75,6 +77,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="pointPercents != null">point_percents,</if>
             <if test="calibrationPolicy != null and calibrationPolicy != ''">calibration_policy,</if>
             <if test="sameDayPriority != null and sameDayPriority != ''">same_day_priority,</if>
+            <if test="zeroResponseManualPpb != null">zero_response_manual_ppb,</if>
             <if test="planStartTime != null">plan_start_time,</if>
             <if test="planEndTime != null">plan_end_time,</if>
             <if test="status != null and status != ''">status,</if>
@@ -97,6 +100,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="pointPercents != null">#{pointPercents}::jsonb,</if>
             <if test="calibrationPolicy != null and calibrationPolicy != ''">#{calibrationPolicy},</if>
             <if test="sameDayPriority != null and sameDayPriority != ''">#{sameDayPriority},</if>
+            <if test="zeroResponseManualPpb != null">#{zeroResponseManualPpb},</if>
             <if test="planStartTime != null">#{planStartTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
             <if test="planEndTime != null">#{planEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
             <if test="status != null and status != ''">#{status},</if>
@@ -123,6 +127,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="pointPercents != null">point_percents = #{pointPercents}::jsonb,</if>
             <if test="calibrationPolicy != null and calibrationPolicy != ''">calibration_policy = #{calibrationPolicy},</if>
             <if test="sameDayPriority != null and sameDayPriority != ''">same_day_priority = #{sameDayPriority},</if>
+            <if test="zeroResponseManualPpb != null">zero_response_manual_ppb = #{zeroResponseManualPpb},</if>
             <if test="planStartTime != null">plan_start_time = #{planStartTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
             <if test="planEndTime != null">plan_end_time = #{planEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
             <if test="nextFireTime != null">next_fire_time = #{nextFireTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
@@ -147,6 +152,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             point_percents = #{pointPercents,jdbcType=OTHER}::jsonb,
             calibration_policy = #{calibrationPolicy},
             same_day_priority = #{sameDayPriority},
+            zero_response_manual_ppb = #{zeroResponseManualPpb,jdbcType=NUMERIC},
             plan_start_time = #{planStartTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
             plan_end_time = #{planEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
             next_fire_time = #{nextFireTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},

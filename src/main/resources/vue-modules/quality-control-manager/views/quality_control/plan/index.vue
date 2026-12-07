@@ -138,16 +138,19 @@ defineOptions({ name: 'QcmPlanPage' });
 
 const { proxy } = getCurrentInstance();
 
-/** 质控类型闭集（QualityControlTypeEnum name ↔ 中文标签，FR-01-27） */
+/** 质控类型闭集（QualityControlTypeEnum name ↔ 中文标签，FR-01-27；只检查类型紧随同族检查及校准类型） */
 const QC_TYPE_OPTIONS = [
-  { value: 'zero_check', label: '零点检查' },
-  { value: 'span_check', label: '跨度检查' },
+  { value: 'zero_check', label: '零点检查及校准' },
+  { value: 'zero_check_only', label: '零点检查' },
+  { value: 'span_check', label: '跨度检查及校准' },
+  { value: 'span_check_only', label: '跨度检查' },
   { value: 'multi_check', label: '多点检查' },
   { value: 'precision_check', label: '精密度检查' },
   { value: 'accuracy_check', label: '准确度检查' },
   { value: 'conversion_check', label: '转换率检查' },
   { value: 'audit_span_check', label: '人工核查' },
-  { value: 'multi_zero_check', label: '多仪器零点质控' }
+  { value: 'multi_zero_check', label: '多仪器零点检查及校准' },
+  { value: 'multi_zero_check_only', label: '多仪器零点检查' }
 ];
 
 /** 计划状态闭集（FR-01-15 状态机） */

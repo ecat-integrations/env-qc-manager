@@ -5,18 +5,23 @@ import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.Device.DeviceRegistry;
 import com.ecat.core.EcatCore;
 import com.ecat.core.Integration.IntegrationRegistry;
+import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EcatCoreRuoyiIntegration.EcatCoreRuoyiIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.GenMultiCheckReport;
 import java.time.Instant;
+import java.time.ZoneId;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +81,12 @@ class GenMultiCheckReportTest {
 
         // 创建 ReportGenerator 实例
         reportGenerator = new ReportGenerator(mockEcatCore);
+    }
+
+    /** 分钟键用例会把平台时区切到 Asia/Shanghai，用完还原（不污染同类其它用例）。 */
+    @AfterEach
+    void restorePlatformZone() {
+        DateTimeUtils.setZone(ZoneId.systemDefault());
     }
 
     @Test
@@ -309,6 +320,109 @@ class GenMultiCheckReportTest {
                 (Map<String, String>) reports.get(0).getReportData().get("instrument_info");
         assertEquals("400 ppm", instrumentInfo.get("gas_concentration"),
                 "成对定格单位 ppm 不得被 SO2 默认 ppb 覆盖");
+    }
+
+    @Test
+    void multiReport_machineKeys_listsAndCurve() {
+        // SO2 5 点：stdValues=[80.1234,160.2,240,320,400.0004]，deviceValues=[80.4567,…]，
+        // a=0.99945,b=-1.2345,r=0.99925；期望值由 execution_log 源值按 3 位 HALF_EVEN 独立复算
+        QcmRecord record = createMultiCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"correlation\":0.99925,"
+                + "\"intercept\":-1.2345,"
+                + "\"deviceValues\":[80.4567,160.9,239.4,321.1,399.8],"
+                + "\"stdValues\":[80.1234,160.2,240.0,320.0,400.0004],"
+                + "\"slope\":0.99945,"
+                + "\"isPass\":true"
+                + "}");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        assertEquals(new BigDecimal("80.123"), ((List<?>) c.get("gas_concentrations_input_num")).get(0));
+        assertEquals(new BigDecimal("400.000"), ((List<?>) c.get("gas_concentrations_input_num")).get(4));
+        // 展示列表按 dataCols 补空到 6 格，_unit 与 _num 同长、补空格单位照常（简报单位列表按等长口径核对）
+        assertEquals(Arrays.asList("ppb", "ppb", "ppb", "ppb", "ppb", "ppb"), c.get("gas_concentrations_input_unit"));
+        assertEquals("80.457 ppb", ((List<?>) c.get("instrument_responses")).get(0));
+        assertEquals(new BigDecimal("80.457"), ((List<?>) c.get("instrument_responses_num")).get(0));
+        Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
+        assertEquals(new BigDecimal("0.999"), curve.get("r_num"));       // 0.99925：余数 25 < 50，舍
+        assertEquals(new BigDecimal("-1.234"), curve.get("b_num"));      // -1.2345 平局取偶（前一位 4 为偶，不进位）
+        assertEquals("ppb", curve.get("b_unit"));
+        assertEquals(new BigDecimal("0.999"), curve.get("a_num"));       // 0.99945：余数 45 < 50，舍
+        assertFalse(curve.containsKey("a_unit"));
+        assertFalse(curve.containsKey("r_unit"));
+        assertEquals(8, curve.size(), "calibration_curve 键数 = formula,a,b,r + a_num,b_num,b_unit,r_num");
+        // 标气浓度三键（该用例未定格档案成对表列）：展示空、机器值与单位键均随档案缺失为 null
+        @SuppressWarnings("unchecked")
+        Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
+        assertEquals("", info.get("gas_concentration"));
+        assertNull(info.get("gas_concentration_num"));
+        assertNull(info.get("gas_concentration_unit"));
+    }
+
+    @Test
+    void multiReport_paddedEmptyCells_nullPlaceholders() {
+        // 只有 2 个点 → 展示列表补空到 dataCols=6 格；_num/_unit 同长，补空格机器值为 null
+        QcmRecord record = createMultiCheckRecord("1");
+        record.setExecutionLog("{"
+                + "\"correlation\":0.99925,"
+                + "\"intercept\":-1.2345,"
+                + "\"deviceValues\":[80.4567,160.9],"
+                + "\"stdValues\":[80.1234,160.2],"
+                + "\"slope\":0.99945,"
+                + "\"isPass\":true"
+                + "}");
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
+        lenient().when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> c = reports.get(0).getReportData();
+        assertEquals(6, ((List<?>) c.get("gas_concentrations_input")).size());
+        assertEquals(6, ((List<?>) c.get("gas_concentrations_input_num")).size());
+        assertEquals(6, ((List<?>) c.get("gas_concentrations_input_unit")).size());
+        assertNull(((List<?>) c.get("gas_concentrations_input_num")).get(5));
+        assertEquals("", ((List<?>) c.get("gas_concentrations_input")).get(5));
+    }
+
+    @Test
+    void responses_minuteListAligned() {
+        DateTimeUtils.setZone(ZoneId.of("Asia/Shanghai"));
+        // 3 点读数各带取值分钟，仅第 2 个取值超时（00:15Z = 08:15）；等待秒数取 params 未覆盖时的默认 1280
+        QcmRecord record = createMultiCheckRecord("1");
+        record.setResultEvaluation(null);
+        record.setExecutionLog("{"
+                + "\"correlation\":0.99925,"
+                + "\"intercept\":-1.2345,"
+                + "\"deviceValues\":[10.4,20.2,30.1],"
+                + "\"stdValues\":[10.0,20.0,30.0],"
+                + "\"slope\":0.99945,"
+                + "\"isPass\":true,"
+                + "\"deviceValueMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
+                + "\"stabilities\":["
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},"
+                + "{\"outcome\":\"TIMEOUT\",\"elapsedSeconds\":1283,\"bucketsSeen\":256,\"evaluations\":[]},"
+                + "{\"outcome\":\"STABLE\",\"elapsedSeconds\":125,\"bucketsSeen\":25,\"evaluations\":[]}"
+                + "]"
+                + "}");
+        GenMultiCheckReport gen = new GenMultiCheckReport(mockEcatCore, record);
+        Map<String, Object> c = gen.getReport().getReportData();
+        // 展示表补空到 6 格：_minute 与 _num 逐位等长，无分钟位补 null
+        assertEquals(Arrays.asList("2026-12-07T08:05:00+08:00", "2026-12-07T08:15:00+08:00",
+                "2026-12-07T08:25:00+08:00", null, null, null), c.get("instrument_responses_minute"));
+        assertEquals(((List<?>) c.get("instrument_responses_num")).size(),
+                ((List<?>) c.get("instrument_responses_minute")).size());
+        assertNull(((List<?>) c.get("instrument_responses_minute")).get(5));
+        assertEquals("读数 2：等待 1280 秒未达稳定，取 08:15 均值", c.get("remark"));
     }
 
     // ==================== 辅助方法 ====================

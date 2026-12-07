@@ -12,6 +12,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecord
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.ResultSnapshotWriter.KeyParamSnapshot;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.ResultSnapshotWriter.PhaseSnapshot;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.ResultSnapshotWriter.SpanZeroSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -93,7 +95,7 @@ class ResultSnapshotWriterTest {
         Instant s1 = Instant.ofEpochMilli(1_700_000_060_000L);
         writer.freezeResultSnapshot(55L, "air.monitor.calibration.zero_check",
                 fullJudgement(), Collections.emptyList(), Collections.emptyList(),
-                s0, s1, 1_700_000_000_123L, "SO2", null);
+                s0, s1, 1_700_000_000_123L, "SO2", null, null);
 
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(captor.capture());
@@ -124,7 +126,7 @@ class ResultSnapshotWriterTest {
     void terminalActor_stoppedRowCarriesOperator() {
         writer.freezeResultSnapshot(31L, "air.monitor.calibration.span_check",
                 Collections.emptyMap(), Collections.emptyList(), Collections.emptyList(),
-                null, null, 1L, "SO2", "scada@10.0.0.1:5025");
+                null, null, 1L, "SO2", "scada@10.0.0.1:5025", null);
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(captor.capture());
         assertEquals("scada@10.0.0.1:5025", captor.getValue().getUpdatedBy());
@@ -133,7 +135,7 @@ class ResultSnapshotWriterTest {
     @Test
     void missingKeys_stayNull_noGuessing() {
         writer.freezeResultSnapshot(1L, "air.monitor.calibration.span_check",
-                Collections.emptyMap(), null, null, null, null, 42L, null, null);
+                Collections.emptyMap(), null, null, null, null, 42L, null, null, null);
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(captor.capture());
         QcmRecord row = captor.getValue();
@@ -161,7 +163,7 @@ class ResultSnapshotWriterTest {
                 new KeyParamSnapshot("主浓度", "102.5 ppb", "ppb", "80~120"),
                 new KeyParamSnapshot("流量", "1.02 L/min", "L/min", "0.9~1.1"));
         writer.freezeResultSnapshot(7L, "air.monitor.calibration.zero_check",
-                Collections.emptyMap(), phases, keyParams, null, null, 1L, "SO2", null);
+                Collections.emptyMap(), phases, keyParams, null, null, 1L, "SO2", null, null);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<QcmRecordPhase>> phaseCaptor = ArgumentCaptor.forClass((Class) List.class);
@@ -197,7 +199,7 @@ class ResultSnapshotWriterTest {
         judgement.put("stdValues", Arrays.asList(0f, 100f, 200f));
         judgement.put("deviceValues", Arrays.asList(0.5f, 101f, 199f));
         writer.freezeResultSnapshot(9L, "air.monitor.calibration.multi_check",
-                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null);
+                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null, null);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<QcmRecordPoint>> captor = ArgumentCaptor.forClass((Class) List.class);
@@ -221,7 +223,7 @@ class ResultSnapshotWriterTest {
         Map<String, Object> judgement = new LinkedHashMap<>();
         judgement.put("deviceValues", Arrays.asList(10.1f, 10.2f));
         writer.freezeResultSnapshot(10L, "air.monitor.calibration.precision_check",
-                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null);
+                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null, null);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<QcmRecordPoint>> captor = ArgumentCaptor.forClass((Class) List.class);
@@ -248,7 +250,7 @@ class ResultSnapshotWriterTest {
         judgement.put("stdValues", Arrays.asList(0f, 100f));
         judgement.put("deviceValues", Arrays.asList(Float.NaN, 101f));
         writer.freezeResultSnapshot(12L, "air.monitor.calibration.multi_check",
-                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null);
+                judgement, Collections.emptyList(), Collections.emptyList(), null, null, 1L, "CO", null, null);
 
         ArgumentCaptor<QcmRecord> rowCaptor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(rowCaptor.capture());
@@ -279,7 +281,7 @@ class ResultSnapshotWriterTest {
         judgement.put("deviceValues", Collections.singletonList(1f));
         try {
             writer.freezeResultSnapshot(11L, "x", judgement,
-                    Collections.emptyList(), Collections.emptyList(), null, null, 1L, "SO2", null);
+                    Collections.emptyList(), Collections.emptyList(), null, null, 1L, "SO2", null, null);
             throw new AssertionError("长度不等应硬抛");
         } catch (IllegalArgumentException expected) {
             assertTrue(expected.getMessage().contains("stdValues/deviceValues"));
@@ -300,7 +302,7 @@ class ResultSnapshotWriterTest {
                             "国家标准物质研究所", "GBW-E-050123", new BigDecimal("50"), "ppm"));
             writer.freezeResultSnapshot(21L, "air.monitor.calibration.span_check",
                     fullJudgement(), Collections.emptyList(), Collections.emptyList(),
-                    null, null, 1L, "1", null);
+                    null, null, 1L, "1", null, null);
             support.verify(() -> CylinderArchiveSupport.readArchive(any(), any()), Mockito.never());
         }
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
@@ -317,7 +319,8 @@ class ResultSnapshotWriterTest {
     void freezeMethod_isTransactional() throws Exception {
         Method m = ResultSnapshotWriter.class.getMethod("freezeResultSnapshot",
                 long.class, String.class, Map.class, List.class, List.class,
-                Instant.class, Instant.class, long.class, String.class, String.class);
+                Instant.class, Instant.class, long.class, String.class, String.class,
+                SpanZeroSnapshot.class);
         Transactional tx = m.getAnnotation(Transactional.class);
         assertNotNull(tx, "freezeResultSnapshot 必须 @Transactional");
     }
@@ -350,19 +353,19 @@ class ResultSnapshotWriterTest {
 
     private void fullScale_frozen_body() {
         writer.freezeResultSnapshot(21L, "air.monitor.calibration.span_check",
-                Collections.emptyMap(), null, null, null, null, 1L, "1", null); // SO2 code
+                Collections.emptyMap(), null, null, null, null, 1L, "1", null, null); // SO2 code
         ArgumentCaptor<QcmRecord> captor1 = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper, Mockito.times(1)).updateResultSnapshot(captor1.capture());
         assertEquals(new BigDecimal("500"), captor1.getValue().getFullScale());
 
         writer.freezeResultSnapshot(22L, "air.monitor.calibration.span_check",
-                Collections.emptyMap(), null, null, null, null, 1L, "4", null); // CO code
+                Collections.emptyMap(), null, null, null, null, 1L, "4", null, null); // CO code
         ArgumentCaptor<QcmRecord> captor2 = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper, Mockito.times(2)).updateResultSnapshot(captor2.capture());
         assertEquals(new BigDecimal("50000"), captor2.getValue().getFullScale());
 
         writer.freezeResultSnapshot(23L, "air.monitor.calibration.span_check",
-                Collections.emptyMap(), null, null, null, null, 1L, null, null);
+                Collections.emptyMap(), null, null, null, null, 1L, null, null, null);
         ArgumentCaptor<QcmRecord> captor3 = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper, Mockito.times(3)).updateResultSnapshot(captor3.capture());
         assertNull(captor3.getValue().getFullScale());
@@ -383,7 +386,7 @@ class ResultSnapshotWriterTest {
             support.when(() -> LogicDeviceReportSupport.resolveAnalyzerPhysicalDeviceId(core, "SO2"))
                     .thenReturn("dev-so2-1");
             writer.freezeResultSnapshot(31L, "air.monitor.calibration.span_check",
-                    Collections.emptyMap(), null, null, null, null, 1L, "1", null);
+                    Collections.emptyMap(), null, null, null, null, 1L, "1", null, null);
         }
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(captor.capture());
@@ -399,12 +402,132 @@ class ResultSnapshotWriterTest {
             support.when(() -> LogicDeviceReportSupport.resolveAnalyzerPhysicalDeviceId(core, "CO"))
                     .thenReturn(null);
             writer.freezeResultSnapshot(32L, "air.monitor.calibration.span_check",
-                    Collections.emptyMap(), null, null, null, null, 1L, "4", null);
+                    Collections.emptyMap(), null, null, null, null, 1L, "4", null, null);
         }
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
         verify(recordMapper).updateResultSnapshot(captor.capture());
         assertNull(captor.getValue().getInstrumentName());
         assertNull(captor.getValue().getInstrumentNo());
         assertNotNull(captor.getValue().getFullScale());
+    }
+
+    /** 捕获最近一次冻结落库的行（一个用例内多次冻结时取最后一张）。 */
+    private QcmRecord capturedRow() {
+        ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
+        verify(recordMapper, Mockito.atLeastOnce()).updateResultSnapshot(captor.capture());
+        List<QcmRecord> rows = captor.getAllValues();
+        return rows.get(rows.size() - 1);
+    }
+
+    /** deviceCoefficients 判定键元素（execution_log JSON 回读形态 = Map 行），键序按键名契约。 */
+    private static Map<String, Object> coeffRow(String channel, Float slopeBefore, Float interceptBefore,
+                                                Float slopeAfter, Float interceptAfter, String reason) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("channel", channel);
+        row.put("slopeBefore", slopeBefore);
+        row.put("interceptBefore", interceptBefore);
+        row.put("slopeAfter", slopeAfter);
+        row.put("interceptAfter", interceptAfter);
+        row.put("reason", reason);
+        return row;
+    }
+
+    /** 跨度漂移五列成组冻结：零点溯源与判定公式一次落定，不单列漂移（单列漂移会让减零点口径无法溯源）。 */
+    @Test
+    void spanDriftColumns_frozenAsAGroup_fromSpanZeroSnapshot() {
+        SpanZeroSnapshot z = new SpanZeroSnapshot(101L, new BigDecimal("0.35"),
+                Instant.parse("2026-12-07T00:05:00Z"), "PAIRED", "SPAN_MINUS_ZERO");
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.span_check", fullJudgement(),
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, z);
+        QcmRecord row = capturedRow();
+        assertEquals(101L, row.getZeroRecordId());
+        assertEquals(new BigDecimal("0.35"), row.getZeroResponsePpb());
+        assertEquals(Instant.parse("2026-12-07T00:05:00Z"), row.getZeroResponseMinute());
+        assertEquals("PAIRED", row.getZeroResponseSource());
+        assertEquals("SPAN_MINUS_ZERO", row.getDriftFormula());
+    }
+
+    /** 无快照（零点行/未产生判定事实）→ 五列整组不动落 NULL，不 0 化冒充。 */
+    @Test
+    void spanDriftColumns_allNullWhenNoSnapshot_andForZeroRecords() {
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.zero_check", fullJudgement(),
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        QcmRecord row = capturedRow();
+        assertNull(row.getZeroRecordId());
+        assertNull(row.getZeroResponsePpb());
+        assertNull(row.getZeroResponseMinute());
+        assertNull(row.getZeroResponseSource());
+        assertNull(row.getDriftFormula());
+    }
+
+    /** device_coeffs 原值落 JSON 串（null 如实保留、不修约）：缺键与空列表同义落 NULL，不落 "[]" 占位。 */
+    @Test
+    void deviceCoeffs_serializedAsJsonArray_missingOrEmptyGivesNull() {
+        Map<String, Object> j = fullJudgement();
+        j.put("deviceCoefficients", Arrays.asList(
+                coeffRow("SO2", 1.023f, 0.4f, null, null, "unsupported"),
+                coeffRow("NO", null, null, null, null, "missing")));
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.span_check", j,
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        String json = capturedRow().getDeviceCoeffs();
+        assertEquals("[{\"channel\":\"SO2\",\"slopeBefore\":1.023,\"interceptBefore\":0.4,\"slopeAfter\":null,\"interceptAfter\":null,\"reason\":\"unsupported\"},"
+                + "{\"channel\":\"NO\",\"slopeBefore\":null,\"interceptBefore\":null,\"slopeAfter\":null,\"interceptAfter\":null,\"reason\":\"missing\"}]", json);
+        j.remove("deviceCoefficients");
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.span_check", j,
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertNull(capturedRow().getDeviceCoeffs(), "键缺失落 NULL");
+        j.put("deviceCoefficients", Collections.emptyList());
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.span_check", j,
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertNull(capturedRow().getDeviceCoeffs(), "空列表落 NULL（与缺键同义）");
+    }
+
+    /**
+     * 取值分钟列只冻结判定事实——判定键为 ISO-8601 时刻串；键缺失如实 NULL（存量形态），
+     * 不可解析=数据损坏，硬抛坏行可见。
+     */
+    @Test
+    void deviceValueMinute_frozenFromJudgement_missingKeyGivesNull_badValueThrows() {
+        Map<String, Object> j = fullJudgement();
+        j.put("deviceValueMinute", "2026-12-07T00:05:00Z");
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.zero_check", j, Collections.emptyList(),
+                Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertEquals(Instant.parse("2026-12-07T00:05:00Z"), capturedRow().getDeviceValueMinute());
+
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.zero_check", fullJudgement(),
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertNull(capturedRow().getDeviceValueMinute(), "存量形态：键缺失如实 NULL");
+
+        Map<String, Object> bad = fullJudgement();
+        bad.put("deviceValueMinute", "不是时刻");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> writer.freezeResultSnapshot(9L, "x", bad, Collections.emptyList(),
+                        Collections.emptyList(), null, null, 1L, "1", null, null));
+        assertTrue(ex.getMessage().contains("deviceValueMinute"));
+    }
+
+    /**
+     * 稳定结论列随判定值同事务冻结：从判定键 deviceStability.outcome 读取，只认 STABLE/TIMEOUT；
+     * 无轨迹如实 NULL（存量形态），其它取值硬抛坏行可见。
+     */
+    @Test
+    void stabilityOutcome_frozenFromTrace_missingGivesNull_badValueThrows() {
+        Map<String, Object> j = fullJudgement();
+        j.put("deviceValueMinute", "2026-12-07T00:05:00Z");
+        j.put("deviceStability", Collections.singletonMap("outcome", "TIMEOUT"));
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.zero_check", j, Collections.emptyList(),
+                Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertEquals("TIMEOUT", capturedRow().getStabilityOutcome());
+
+        writer.freezeResultSnapshot(9L, "air.monitor.calibration.zero_check", fullJudgement(),
+                Collections.emptyList(), Collections.emptyList(), null, null, 1L, "1", null, null);
+        assertNull(capturedRow().getStabilityOutcome(), "存量形态：无轨迹如实 NULL");
+
+        Map<String, Object> bad = fullJudgement();
+        bad.put("deviceStability", Collections.singletonMap("outcome", "MAYBE"));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> writer.freezeResultSnapshot(9L, "x", bad, Collections.emptyList(),
+                        Collections.emptyList(), null, null, 1L, "1", null, null));
+        assertTrue(ex.getMessage().contains("stability_outcome"));
     }
 }

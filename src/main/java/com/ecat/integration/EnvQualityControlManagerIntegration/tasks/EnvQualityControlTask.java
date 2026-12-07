@@ -11,9 +11,11 @@ import com.ecat.core.Utils.DynamicConfig.StringLengthValidator;
 import com.ecat.integration.EnvCalibrationComposerIntegration.AccuracyResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ConversionResult;
+import com.ecat.integration.EnvCalibrationComposerIntegration.DeviceCoefficient;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorResultBase;
 import com.ecat.integration.EnvCalibrationComposerIntegration.MultiResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PrecisionResult;
+import com.ecat.integration.EnvCalibrationComposerIntegration.StabilityTrace;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcResultFormatter;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.BatchResult;
@@ -28,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -98,9 +101,13 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
         Map<String, Object> metrics = new LinkedHashMap<>();
 
         // 零点/跨度共用同一 CheckResult 载荷结构（G-STRUCT-2：合并原 6 行重复分支，行为由
-        // EnvQualityControlTaskConstructResultTest 锁死）
-        if (envQualityControlTypeCode.equals(QualityControlTypeEnum.ZERO_CHECK.getCode())
-                || envQualityControlTypeCode.equals(QualityControlTypeEnum.SPAN_CHECK.getCode())) {
+        // EnvQualityControlTaskConstructResultTest 锁死）。记录侧按落库码取族：多仪器两类型的
+        // 台账行落单气零点码（检查及校准落 "0"、只检查落 "8"），故本分支显式认单气两族码
+        // "0"/"8"/"1"/"9"——不随计划侧族定义自动扩展，多仪器自身码 "7"/"10" 不出现在记录列，
+        // 与未知码同走显式失败（现状严格语义，不静默错值）
+        QualityControlTypeEnum recordType = QualityControlTypeEnum.fromCode(envQualityControlTypeCode);
+        if (recordType == QualityControlTypeEnum.ZERO_CHECK || recordType == QualityControlTypeEnum.ZERO_CHECK_ONLY
+                || recordType == QualityControlTypeEnum.SPAN_CHECK || recordType == QualityControlTypeEnum.SPAN_CHECK_ONLY) {
             CheckResult checkResult = (CheckResult) result;
             float resultValue = checkResult.getResult();
             float stdValue = checkResult.getStdValue();
@@ -115,6 +122,48 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("isPass", result.isPass());
             if (checkResult.getVerificationValue() != null) {
                 metrics.put("verificationValue", checkResult.getVerificationValue());
+            }
+            // 跨度漂移判定事实三键（与冻结列同名契约）：非空才落键，缺省=未产生判定事实；
+            // 系数逐通道六键全写——校准后未发生就是 null，不拿校准前值冒充；空列表与缺省同义不落键。
+            // 多仪器逐气分发经同一格式化器，各气子结果自带各自系数，无需另写。
+            if (checkResult.getDriftFormula() != null && !checkResult.getDriftFormula().isEmpty()) {
+                metrics.put("driftFormula", checkResult.getDriftFormula());
+            }
+            if (checkResult.getZeroResponsePpb() != null) {
+                metrics.put("zeroResponsePpb", checkResult.getZeroResponsePpb());
+            }
+            List<DeviceCoefficient> deviceCoefficients = checkResult.getDeviceCoefficients();
+            if (deviceCoefficients != null && !deviceCoefficients.isEmpty()) {
+                List<Map<String, Object>> coeffRows = new ArrayList<>();
+                for (DeviceCoefficient coefficient : deviceCoefficients) {
+                    Map<String, Object> coeffRow = new LinkedHashMap<>();
+                    coeffRow.put("channel", coefficient.getChannel());
+                    coeffRow.put("slopeBefore", coefficient.getSlopeBefore());
+                    coeffRow.put("interceptBefore", coefficient.getInterceptBefore());
+                    coeffRow.put("slopeAfter", coefficient.getSlopeAfter());
+                    coeffRow.put("interceptAfter", coefficient.getInterceptAfter());
+                    coeffRow.put("reason", coefficient.getReason());
+                    coeffRows.add(coeffRow);
+                }
+                metrics.put("deviceCoefficients", coeffRows);
+            }
+
+            // 取值分钟与稳定度评估轨迹（判定数据源=已入库分钟均值的留痕）：非空才落键，
+            // 未取数（含历史存量形态）不落 null 占位
+            if (checkResult.getDeviceValueMinute() != null) {
+                metrics.put("deviceValueMinute", checkResult.getDeviceValueMinute().toString());
+            }
+            Map<String, Object> deviceStabilityLog = StabilityTraceLog.toLogMap(checkResult.getDeviceStability());
+            if (deviceStabilityLog != null) {
+                metrics.put("deviceStability", deviceStabilityLog);
+            }
+            if (checkResult.getVerificationMinute() != null) {
+                metrics.put("verificationMinute", checkResult.getVerificationMinute().toString());
+            }
+            Map<String, Object> verificationStabilityLog =
+                    StabilityTraceLog.toLogMap(checkResult.getVerificationStability());
+            if (verificationStabilityLog != null) {
+                metrics.put("verificationStability", verificationStabilityLog);
             }
 
         } else if (envQualityControlTypeCode.equals(QualityControlTypeEnum.MULTI_CHECK.getCode())) {
@@ -141,6 +190,7 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("check_a_min", check_a_min);
             metrics.put("check_b_scope", check_b_scope);
             metrics.put("isPass", result.isPass());
+            putMinuteAndStabilityLists(metrics, multiResult.getDeviceValueMinutes(), multiResult.getStabilities());
 
         } else if (envQualityControlTypeCode.equals(QualityControlTypeEnum.PRECISION_CHECK.getCode())) {
             PrecisionResult precisionResult = (PrecisionResult) result;
@@ -158,6 +208,8 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("checkRsd20Max", checkRsd20Max);
             metrics.put("deviceValues", deviceValues);
             metrics.put("isPass", result.isPass());
+            putMinuteAndStabilityLists(metrics, precisionResult.getDeviceValueMinutes(),
+                    precisionResult.getStabilities());
 
         } else if (envQualityControlTypeCode.equals(QualityControlTypeEnum.ACCURACY_CHECK.getCode())) {
             AccuracyResult accuracyResult = (AccuracyResult) result;
@@ -181,6 +233,8 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("check_b_scope", check_b_scope);
             metrics.put("relativeError", accuracyResult.getRelativeError());
             metrics.put("isPass", result.isPass());
+            putMinuteAndStabilityLists(metrics, accuracyResult.getDeviceValueMinutes(),
+                    accuracyResult.getStabilities());
 
         } else if (envQualityControlTypeCode.equals(QualityControlTypeEnum.CONVERSION_CHECK.getCode())) {
             ConversionResult conversionResult = (ConversionResult) result;
@@ -203,6 +257,14 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("remNoxDatas", remNoxDatas);
             metrics.put("remNoxAvg", remNoxAvg);
             metrics.put("isPass", result.isPass());
+            putMinuteList(metrics, "origNoMinutes", conversionResult.getOrigNoMinutes());
+            putMinuteList(metrics, "origNoxMinutes", conversionResult.getOrigNoxMinutes());
+            putMinuteList(metrics, "remNoMinutes", conversionResult.getRemNoMinutes());
+            putMinuteList(metrics, "remNoxMinutes", conversionResult.getRemNoxMinutes());
+            putStabilityList(metrics, "origNoStabilities", conversionResult.getOrigNoStabilities());
+            putStabilityList(metrics, "origNoxStabilities", conversionResult.getOrigNoxStabilities());
+            putStabilityList(metrics, "remNoStabilities", conversionResult.getRemNoStabilities());
+            putStabilityList(metrics, "remNoxStabilities", conversionResult.getRemNoxStabilities());
 
         } else {
             throw new UnsupportedOperationException("暂不支持该类型质控");
@@ -218,6 +280,44 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
         }
         // 一本账 2026-09-18 定案：execution_log 不再落 stdGas 浓度键（qcm_record 表列受理定格为唯一真相源）
         return QualityControlExecutionLogHelper.toExecutionLogJson(serializableParams, metrics, result, keySnapshot);
+    }
+
+    /** 多点/精密度/准确度分支共用：取值分钟列表与轨迹列表成对落键，与读数列表按下标对齐。 */
+    private static void putMinuteAndStabilityLists(Map<String, Object> metrics,
+                                                   List<Instant> deviceValueMinutes,
+                                                   List<StabilityTrace> stabilities) {
+        putMinuteList(metrics, "deviceValueMinutes", deviceValueMinutes);
+        putStabilityList(metrics, "stabilities", stabilities);
+    }
+
+    /**
+     * 取值分钟列表落键：元素转 ISO-8601 串；哨兵轮（缺监测仪跳过的轮次）元素为 null 时保位对齐，
+     * 不挪下标；列表缺省/为空与「未产生判定事实」同义不落键。
+     */
+    private static void putMinuteList(Map<String, Object> metrics, String key, List<Instant> minutes) {
+        if (minutes == null || minutes.isEmpty()) {
+            return;
+        }
+        List<String> logList = new ArrayList<>(minutes.size());
+        for (Instant minute : minutes) {
+            logList.add(minute != null ? minute.toString() : null);
+        }
+        metrics.put(key, logList);
+    }
+
+    /**
+     * 判定轨迹列表落键：元素经 {@link StabilityTraceLog#toLogMap} 转 JSON 安全 Map；
+     * 哨兵轮元素为 null 时保位对齐；列表缺省/为空不落键。
+     */
+    private static void putStabilityList(Map<String, Object> metrics, String key, List<StabilityTrace> stabilities) {
+        if (stabilities == null || stabilities.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> logList = new ArrayList<>(stabilities.size());
+        for (StabilityTrace stability : stabilities) {
+            logList.add(StabilityTraceLog.toLogMap(stability));
+        }
+        metrics.put(key, logList);
     }
 
     private static Map<String, Object> serializableTaskParamsForLog(Map<String, Object> params) {

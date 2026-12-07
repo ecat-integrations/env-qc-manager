@@ -4,6 +4,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.ArrayList;
 
@@ -61,7 +62,16 @@ public class ConversionReport extends QcmReport {
     private Float remNoAvg;
     private Float remNoxAvg;
     // 转换效率
+    /**
+     * @deprecated 机器值见同名 noEfficiencyNum/noEfficiencyUnit 字段与报告
+     * JSON 的 efficiency_num/efficiency_unit；移除前提=前端与各推送均已切换到机器值
+     */
+    @Deprecated
     private String noEfficiency = "";
+    // NO 路径转换效率机器值（统一 3 位 HALF_EVEN 修约）
+    private BigDecimal noEfficiencyNum;
+    // NO 路径转换效率单位键（恒 %）
+    private String noEfficiencyUnit;
     // 校准结果
     private String calibrationResult = "";
     // 备注

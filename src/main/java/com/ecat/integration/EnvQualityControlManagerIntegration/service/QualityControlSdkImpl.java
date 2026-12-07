@@ -3,6 +3,7 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.QualityControlSdk;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.ResultFilter;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkBatchState;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDeviceCoefficient;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDurationKey;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionStatus;
@@ -63,7 +64,7 @@ import java.util.Map;
  * <p>职责边界：参数校验完全复用 {@link PlanParamValidator#validateExecutionParams(PlanSaveDto)}
  * （FR-03-17 单一事实源，与 REST 计划保存同一套规则）；执行统一走
  * {@link QcmExecutionOrchestrator#triggerExecution}（REMOTE 源，planId=null）；
- * 数据面读强类型列+三子表组装五层结构（§4.0），零 JSON 解析、零 live 查询。
+ * 数据面读强类型列+三子表组装五层结构（§4.0），除 device_coeffs 冻结快照列的读侧解析外零 JSON 解析、零 live 查询。
  * 闭域词汇（§3 九域）在本类单向收口：api 枚举 ↔ 内部存储形态（仪器/质控类型落码、
  * 质控类型计划侧落名、触发源落任务类型编码、时长键 camelCase），编排器/mapper/DB 零改动。
  * 本类为动态 jar 单例（DynamicJarLoader 只注册 @Service/@RestController，用 @Component 会 NoSuchBeanDefinition），
@@ -555,6 +556,13 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .slope(record.getSlope())
                 .intercept(record.getIntercept())
                 .correlation(record.getCorrelation())
+                .deviceCoefficients(parseDeviceCoefficients(record.getDeviceCoeffs(), record.getId()))
+                .zeroResponsePpb(record.getZeroResponsePpb())
+                .driftFormula(record.getDriftFormula())
+                .zeroRecordId(record.getZeroRecordId())
+                // 取值分钟/稳定结论直接取列（完成时冻结），不解析 execution_log——读路径零 JSON 解析
+                .deviceValueMinute(record.getDeviceValueMinute())
+                .stabilityOutcome(record.getStabilityOutcome())
                 .build();
 
         return SdkExecutionResult.builder()
@@ -586,6 +594,40 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .flowExecutionRef(record.getFlowExecutionRef())
                 .resultEvaluation(record.getResultEvaluation())
                 .build();
+    }
+
+    /**
+     * device_coeffs jsonb 数组串 → 设备校准系数 api 读面。NULL/空白 → null（无快照的存量记录
+     * 如实为 null，不给空列表冒充「有」）；畸形 JSON/元素形态不符抛 IllegalStateException 带
+     * recordId——系数错用比缺用更危险，坏行可见不吞（出口词汇翻译同纪律）。
+     */
+    private List<SdkDeviceCoefficient> parseDeviceCoefficients(String deviceCoeffsJson, Long recordId) {
+        if (deviceCoeffsJson == null || deviceCoeffsJson.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            List<Object> rows = JsonUtils.parseList(deviceCoeffsJson, Object.class);
+            List<SdkDeviceCoefficient> coefficients = new ArrayList<>(rows.size());
+            for (Object row : rows) {
+                Map<?, ?> coeff = (Map<?, ?>) row;
+                coefficients.add(SdkDeviceCoefficient.builder()
+                        .channel((String) coeff.get("channel"))
+                        .slopeBefore(floatOf(coeff.get("slopeBefore")))
+                        .interceptBefore(floatOf(coeff.get("interceptBefore")))
+                        .slopeAfter(floatOf(coeff.get("slopeAfter")))
+                        .interceptAfter(floatOf(coeff.get("interceptAfter")))
+                        .reason((String) coeff.get("reason"))
+                        .build());
+            }
+            return coefficients;
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("device_coeffs 非法 JSON: recordId=" + recordId, e);
+        }
+    }
+
+    /** jsonb 数值按 Jackson 缺省映射（整数 Integer/小数 Double）→ Float 原值转换，不修约（SDK 是原值面）。 */
+    private static Float floatOf(Object value) {
+        return value == null ? null : ((Number) value).floatValue();
     }
 
     /** instruments JSON 数组串 → api 仪器列表；空/非法返回空列表（如实呈现，不伪造）。 */
@@ -753,6 +795,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .pointPercents(request.getPointPercents())
                 .flowRateLpm(request.getFlowRateLpm())
                 .durationOverrides(durationOverrides(request.getDurationOverrides()))
+                .zeroResponseManualPpb(request.getZeroResponseManualPpb())
                 .planSnapshotJson(buildRequestSnapshotJson(request))
                 .build();
     }
@@ -824,6 +867,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         dto.setPointPercents(request.getPointPercents());
         dto.setFlowRateLpm(request.getFlowRateLpm());
         dto.setDurationOverrides(durationOverrides(request.getDurationOverrides()));
+        dto.setZeroResponseManualPpb(request.getZeroResponseManualPpb());
         return dto;
     }
 

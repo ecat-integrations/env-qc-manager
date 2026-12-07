@@ -53,9 +53,9 @@ public class QcmRecordExportVoTest {
         r.setResultEvaluation("合格");
 
         QcmRecordExportVo vo = QcmRecordExportVo.from(r);
-        // 计划触发不带操作人（调度用户 system 是噪音），质控类型编码译为展示名（校准→检查）
+        // 计划触发不带操作人（调度用户 system 是噪音），质控类型编码译为展示名（取枚举 displayName）
         assertEquals("计划触发", vo.getTaskType());
-        assertEquals("跨度检查", vo.getQualityControlType());
+        assertEquals("跨度检查及校准", vo.getQualityControlType());
         // 质控参数已是符号时透传
         assertEquals("SO2", vo.getParameter());
         assertEquals("2026-08-14 08:00:00", vo.getStartTime());
@@ -92,10 +92,11 @@ public class QcmRecordExportVoTest {
 
     @Test
     public void from_qcTypeUnknownCodePassthroughRawValue() {
-        // legacy 值（如 calibration_check）与未知编码原样透传
+        // legacy 值（如 calibration_check）原样透传；数字码译为展示名（新增只检查码同通道）
         assertEquals("calibration_check", qcType("calibration_check"));
-        assertEquals("9", qcType("9"));
-        assertEquals("零点检查", qcType("0"));
+        assertEquals("跨度检查", qcType("9"));
+        assertEquals("零点检查及校准", qcType("0"));
+        assertEquals("零点检查", qcType("8"));
         assertEquals("准确度检查", qcType("4"));
     }
 

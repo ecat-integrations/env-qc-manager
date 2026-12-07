@@ -17,11 +17,13 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.util.ExecutionSt
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
+import lombok.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -114,6 +116,7 @@ public class QcmExecutionOrchestrator {
     private final QcmRecordMapper recordMapper;
     final EcatCore core;
     private final ResultSnapshotWriter snapshotWriter;
+    private final ZeroRecordPairingService pairingService;
 
     /**
      * 进程内互斥闸锁：composer 无内建互斥（execute 不拒绝并发，直接覆盖 runningFlow 成不可 stop 的孤儿 flow），
@@ -136,12 +139,14 @@ public class QcmExecutionOrchestrator {
     @Autowired
     public QcmExecutionOrchestrator(IQcmRecordService recordService, QcmPlanMapper planMapper,
                                      QcmRecordMapper recordMapper, EcatCore core,
-                                     ResultSnapshotWriter snapshotWriter) {
+                                     ResultSnapshotWriter snapshotWriter,
+                                     ZeroRecordPairingService pairingService) {
         this.recordService = recordService;
         this.planMapper = planMapper;
         this.recordMapper = recordMapper;
         this.core = core;
         this.snapshotWriter = snapshotWriter;
+        this.pairingService = pairingService;
     }
 
     /** 集成入口 onStart 注册两 Task 的结果格式化实现（构造在 Spring，Task 实例在 TaskExecutor 侧）。 */
@@ -176,6 +181,9 @@ public class QcmExecutionOrchestrator {
         Object composer = composer();
         Map<Long, Object> executorMapRaw = executorMap();
 
+        // 触发前预检——ADM 不可用则在建任何记录之前拒绝，缺数据源不静默降级
+        Object readingSource = ComposerExecutionBridge.admReadingSourceResolver(core);
+
         BatchResult outcome;
         // 进程内互斥临界段：并发触发（调度 fire 与手动/SDK）串行进入，双开在「检查→启动」间被闸死
         synchronized (triggerMutex) {
@@ -202,16 +210,30 @@ public class QcmExecutionOrchestrator {
             log.info("Calibration task start, no other calibration task is currently running at the moment.");
             markBatch(records, ExecutionStatusEnum.RUNNING, RUNNING_MESSAGE, null, RUNNING_MESSAGE);
 
-            Map<String, Object> logParams = buildLogParams(req, triggerUser);
+            // 跨度族触发前解析零点漂移来源：人工录入 > 系统配对 > 无。配对查询失败是「查不了」不是「没有」——
+            // 整批落 FAILED 留痕并带原因，绝不退化成不减零点（否则漂移口径静默出错且事后不可辨）
+            SpanZeroTrigger spanZero;
+            try {
+                spanZero = resolveSpanZero(req, qcEnum);
+            } catch (RuntimeException e) {
+                log.error("Calibration task exit: zero pairing query failed before execution.", e);
+                ComposerExecutionBridge.persistStubTerminal(this, records, formatter,
+                        buildLogParams(req, triggerUser, SpanZeroTrigger.NONE), qcEnum,
+                        "零点漂移解析失败，跨度任务未执行：" + cleanExceptionMessage(e));
+                advancePlanAfterTrigger(req.getPlanId());
+                return BatchResult.accepted(batchId, recordIds, triggerRequestId);
+            }
+            Map<String, Object> logParams = buildLogParams(req, triggerUser, spanZero);
             String instrument = req.getInstruments().get(0);
             String gasForComposer = LogicDeviceBindingIds.composerGasKeyFromParameterName(instrument);
             // 执行器枚举解析维持 try 外原位：未知质控类型的解析失败语义（向调用方抛出）与内联时期一致
             Object execType = ComposerExecutionBridge.executorTypeOf(qcEnum);
             Map<String, Object> flowParams = buildFlowParams(req, qcEnum);
+            applySpanZero(flowParams, spanZero);
 
             Object calibrationFuture;
             try {
-                calibrationFuture = ComposerExecutionBridge.execute(composer, execType, gasForComposer, flowParams);
+                calibrationFuture = ComposerExecutionBridge.execute(composer, execType, gasForComposer, flowParams, readingSource);
             } catch (Exception launchEx) {
                 // 启动失败（含未知 ExecutorType 等编排前置异常）：落库终态 FAILED 留痕，不再向调用方重抛旧 RuntimeException
                 log.error("Calibration task failed before async execution: {}", launchEx.getMessage(), launchEx);
@@ -408,7 +430,6 @@ public class QcmExecutionOrchestrator {
 
     /**
      * 完成时冻结结果快照（§4.0）：对刚落库的 execution_log JSON 解析一次
-     * 完成时冻结结果快照（§4.0）：对刚落库的 execution_log JSON 解析一次
      * （result 判定标量/qcPhaseTimelines/keyParametersSnapshot/keyParametersSamplingWindow），
      * 全量喂给 {@link ResultSnapshotWriter}（避免四个回调分支各自重复解析）。
      * 失败留痕路径（启动失败/NOT_READY/冲突）不调用本方法——无执行事实可冻结。
@@ -467,7 +488,47 @@ public class QcmExecutionOrchestrator {
         }
         snapshotWriter.freezeResultSnapshot(record.getId(), qcEnum.getClassName(), judgement,
                 phases, keyParams, samplingStart, samplingEnd, flowStartMillis, record.getParameter(),
-                terminalActor);
+                terminalActor, spanZeroSnapshotFromLog(root, judgement));
+    }
+
+    /**
+     * 从执行日志装配跨度漂移五列快照：仅 result.driftFormula 为非空串（产生了判定事实）才构造，
+     * 否则传 null（五列成组不写，不 0 化）。零点溯源三键取触发留痕（execution_log.params 的
+     * zeroRecordId/zeroResponseMinute/zeroResponseSource），零点响应值与公式取判定（composer
+     * 实际所用值——判定与报告同一个数）；MANUAL 行无配对记录，id/分钟键天然缺席如实 null。
+     */
+    private static ResultSnapshotWriter.SpanZeroSnapshot spanZeroSnapshotFromLog(
+            Map<String, Object> root, Map<String, Object> judgement) {
+        Object formula = judgement.get("driftFormula");
+        if (!(formula instanceof String) || ((String) formula).isEmpty()) {
+            return null;
+        }
+        Object paramsObj = root.get("params");
+        Map<String, Object> params = paramsObj instanceof Map
+                ? (Map<String, Object>) paramsObj : Collections.emptyMap();
+        Object recordIdObj = params.get("zeroRecordId");
+        Long zeroRecordId = recordIdObj instanceof Number ? ((Number) recordIdObj).longValue() : null;
+        Object minuteObj = params.get("zeroResponseMinute");
+        Instant zeroResponseMinute = minuteObj == null ? null : Instant.parse(String.valueOf(minuteObj));
+        Object sourceObj = params.get("zeroResponseSource");
+        Object ppbObj = judgement.get("zeroResponsePpb");
+        BigDecimal zeroResponsePpb;
+        if (ppbObj == null) {
+            // 「没有」是合法形态：SPAN_ONLY 未减零点（或判定未带零点响应值）
+            zeroResponsePpb = null;
+        } else if (ppbObj instanceof Number) {
+            zeroResponsePpb = new BigDecimal(ppbObj.toString());
+        } else {
+            // 数据破坏/契约破坏硬抛含键名，不静默冻 NULL——NULL 快照会让产出行带漂移公式
+            // 却无零点响应值，漂移口径说不清（与同链路 deviceValueMinute 坏值/系数非 List 硬抛对称）
+            throw new IllegalArgumentException("判定键 zeroResponsePpb 应为数值，实际 "
+                    + ppbObj.getClass().getSimpleName() + ": " + ppbObj);
+        }
+        return new ResultSnapshotWriter.SpanZeroSnapshot(zeroRecordId,
+                zeroResponsePpb,
+                zeroResponseMinute,
+                sourceObj == null ? null : String.valueOf(sourceObj),
+                (String) formula);
     }
 
     private static String strOrNull(Object o) {
@@ -511,10 +572,7 @@ public class QcmExecutionOrchestrator {
             record.setBatchId(batchId);
             record.setPlanId(req.getPlanId());
             record.setTaskType(source.getCode());
-            // multi 台账行落零点码：与单气零点同报表配对域（配对/统计按码聚合），multi 身份由
-            // flow_type 溯源（air.monitor.calibration.multi_zero_check）
-            record.setQualityControlType(qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK
-                    ? QualityControlTypeEnum.ZERO_CHECK.getCode() : qcEnum.getCode());
+            record.setQualityControlType(recordTypeCode(qcEnum));
             record.setTriggerRequestId(triggerRequestId);
             record.setFlowType(qcEnum.getClassName());
             String gasCode = ParameterEnum.valueOf(instrument).getCode();
@@ -532,6 +590,18 @@ public class QcmExecutionOrchestrator {
             records.add(record);
         }
         return records;
+    }
+
+    // 记录码显式映射：多仪器两类型的台账行不落自己的码（7/10），落对应形态的单气零点码——
+    // 与单气零点同报表配对域（配对/统计按码聚合），multi 身份由 flow_type 溯源
+    private static String recordTypeCode(QualityControlTypeEnum qcEnum) {
+        if (qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK) {
+            return QualityControlTypeEnum.ZERO_CHECK.getCode();
+        }
+        if (qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY) {
+            return QualityControlTypeEnum.ZERO_CHECK_ONLY.getCode();
+        }
+        return qcEnum.getCode();
     }
 
     /**
@@ -561,7 +631,10 @@ public class QcmExecutionOrchestrator {
     }
 
     /**
-     * flowParams 组装（平移自旧 Task，key 契约沿用 composer）：零点 0 / 跨度浓度 / 人工核查时长序列 / 流量。
+     * flowParams 组装（平移自旧 Task，key 契约沿用 composer）：零点 0 / 跨度浓度 / 人工核查时长序列 / 流量；
+     * 稳定度七键（stableMaxWaitSeconds 等）经 durationOverrides 原样透传，取值合法性由
+     * PlanParamValidator 前置把关，组装层不校验。
+     * 只检查三分支不落策略键：策略对只检查无意义，校验器与 composer 入口两道防线均拒绝，装配侧不再透传。
      * 包级可见：计划预估（FR-01-32）与执行共用同一组装，保证「预估=实际计划」无双源。
      */
     public static Map<String, Object> buildFlowParams(QcExecutionRequest req, QualityControlTypeEnum qcEnum) {
@@ -589,7 +662,7 @@ public class QcmExecutionOrchestrator {
             flowParams.put("spanConcentrationPpb", spanPpb);
             putCalibrationPolicyIfPresent(flowParams, req.getCalibrationPolicy());
         } else if (QualityControlTypeEnum.AUDIT_SPAN_CHECK.getCode().equals(code)) {
-            // 人工核查：时长序列从 durationOverrides（适配层已映射 stableTimeSeconds/sampleCount/sampleIntervalSeconds）
+            // 人工核查：时长序列从 durationOverrides（适配层映射 stableMaxWaitSeconds/stableWindowSize）
             if (req.getDurationOverrides() != null) {
                 flowParams.putAll(req.getDurationOverrides());
             }
@@ -597,6 +670,40 @@ public class QcmExecutionOrchestrator {
                 // 适配层已换算为 ppb（旧语义 genGasConc[ppm]×1000）
                 flowParams.put("spanConcentrationPpb", req.getConcentrationPpb().floatValue());
             }
+        } else if (QualityControlTypeEnum.ZERO_CHECK_ONLY.getCode().equals(code)) {
+            // 只检查零点：与零点检查及校准同参（零点浓度恒 0 + 时长覆盖），不落策略键
+            flowParams.put("spanConcentrationPpb", 0f);
+            if (req.getDurationOverrides() != null) {
+                flowParams.putAll(req.getDurationOverrides());
+            }
+        } else if (QualityControlTypeEnum.SPAN_CHECK_ONLY.getCode().equals(code)) {
+            // 只检查跨度：与跨度检查及校准同参（计划浓度必落；无浓度沿 FlowDefaults 缺省，语义同跨度分支），不落策略键
+            if (req.getDurationOverrides() != null) {
+                flowParams.putAll(req.getDurationOverrides());
+            }
+            float spanPpb;
+            if (req.getConcentrationPpb() != null) {
+                spanPpb = req.getConcentrationPpb().floatValue();
+            } else {
+                spanPpb = "CO".equalsIgnoreCase(req.getInstruments().get(0))
+                        ? FlowDefaults.DEFAULT_SPAN_CONCENTRATION_PPB_CO
+                        : FlowDefaults.DEFAULT_SPAN_CONCENTRATION_PPB;
+            }
+            flowParams.put("spanConcentrationPpb", spanPpb);
+        } else if (QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY.getCode().equals(code)) {
+            // 只检查多仪器零点：与多仪器零点检查同体（instruments=gas key 列表 List 直传、零点浓度恒 0、
+            // 流量缺省 5），不落策略键
+            List<String> gasKeys = new ArrayList<>(req.getInstruments().size());
+            for (String instrument : req.getInstruments()) {
+                gasKeys.add(LogicDeviceBindingIds.composerGasKeyFromParameterName(instrument));
+            }
+            if (req.getDurationOverrides() != null) {
+                flowParams.putAll(req.getDurationOverrides());
+            }
+            flowParams.put("spanConcentrationPpb", 0f);
+            flowParams.put("instruments", gasKeys);
+            flowParams.put("flowRateLpm", req.getFlowRateLpm() != null
+                    ? req.getFlowRateLpm().floatValue() : 5f);
         } else if (QualityControlTypeEnum.MULTI_ZERO_CHECK.getCode().equals(code)) {
             // 多仪器同时零点（composer 契约）：instruments=gas key 列表 List 直传（序=仪器序=信封
             // 子结果 key 序，勿 JSON 化——composer 按 List<String> 读取）；零点浓度恒 0；流量缺省 5
@@ -644,8 +751,12 @@ public class QcmExecutionOrchestrator {
         }
     }
 
-    /** execution_log 的任务参数白名单源（格式化器再滤非标量）：沿用旧 Task parameters 里的标量键语义。 */
-    private static Map<String, Object> buildLogParams(QcExecutionRequest req, String triggerUser) {
+    /**
+     * execution_log 的任务参数白名单源（格式化器再滤非标量）：沿用旧 Task parameters 里的标量键语义。
+     * 末尾的零点漂移四键只在跨度任务解析出漂移来源时落：Instant 不在标量白名单，取值分钟落
+     * ISO-8601 串；零点记录 id 供跨度行溯源，配对的零点记录事后被删时报告仍可据此指认。
+     */
+    private static Map<String, Object> buildLogParams(QcExecutionRequest req, String triggerUser, SpanZeroTrigger spanZero) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("qualityControlType", req.getQcType());
         if (!req.getInstruments().isEmpty()) {
@@ -665,7 +776,49 @@ public class QcmExecutionOrchestrator {
         if (req.getDurationOverrides() != null) {
             params.putAll(req.getDurationOverrides());
         }
+        if (spanZero.getZeroResponseSource() != null) {
+            if (spanZero.getRecordId() != null) {
+                params.put("zeroRecordId", spanZero.getRecordId());
+            }
+            if (spanZero.getZeroResponsePpb() != null) {
+                params.put("zeroResponsePpb", spanZero.getZeroResponsePpb());
+            }
+            if (spanZero.getValueMinute() != null) {
+                params.put("zeroResponseMinute", spanZero.getValueMinute().toString());
+            }
+            params.put("zeroResponseSource", spanZero.getZeroResponseSource());
+            log.info("跨度任务零点漂移来源 source={} recordId={} ppb={}",
+                    spanZero.getZeroResponseSource(), spanZero.getRecordId(), spanZero.getZeroResponsePpb());
+        }
         return params;
+    }
+
+    /**
+     * 跨度族触发前解析零点漂移来源（人工录入 > 系统配对 > 无）：有录入值就不做配对查询（录入后
+     * 同日又做了零点检查仍以录入值为准）；没录入才找同日更早的最近成功零点。查询异常原样抛出，
+     * 由触发路径落桩终态——「查不了」不得当「没有」。
+     */
+    private SpanZeroTrigger resolveSpanZero(QcExecutionRequest req, QualityControlTypeEnum qcEnum) {
+        if (!qcEnum.isSpanFamily()) {
+            return SpanZeroTrigger.NONE;
+        }
+        if (req.getZeroResponseManualPpb() != null) {
+            return SpanZeroTrigger.of(null, req.getZeroResponseManualPpb().floatValue(), null,
+                    ZeroRecordPairingService.SOURCE_MANUAL);
+        }
+        String parameterCode = ParameterEnum.valueOf(req.getInstruments().get(0)).getCode();
+        return pairingService.findZeroBefore(parameterCode, Instant.now())
+                .map(p -> SpanZeroTrigger.of(p.getRecordId(), p.getZeroResponsePpb(), p.getValueMinute(),
+                        ZeroRecordPairingService.SOURCE_PAIRED))
+                .orElse(SpanZeroTrigger.NONE);
+    }
+
+    /** 有零点漂移才落键：缺失=composer 的 SPAN_ONLY 分支，不落 null 占位。 */
+    private static void applySpanZero(Map<String, Object> flowParams, SpanZeroTrigger zero) {
+        if (zero.getZeroResponsePpb() != null) {
+            flowParams.put("zeroResponsePpb", zero.getZeroResponsePpb());
+            flowParams.put("zeroResponseSource", zero.getZeroResponseSource());
+        }
     }
 
     /** 批次统一落库：状态/结果评价/执行日志/结构化失败原因；end_time 仅终态行写 now。
@@ -814,5 +967,32 @@ public class QcmExecutionOrchestrator {
         recordService.insertQcmRecordBatch(records);
         // 与拒绝留痕同构：无执行事实，execution_log 承载同一说明，不冻结快照
         markBatch(records, ExecutionStatusEnum.SKIPPED, evaluation, "SUPPRESSED_BY_PRIORITY", evaluation);
+    }
+
+    /**
+     * 跨度触发前解析出的零点漂移来源（私有不可变值对象）：ppb 为空 = 无漂移可减（composer 走
+     * SPAN_ONLY）；MANUAL 时 recordId/取值分钟恒空（无历史零点记录可溯源）；PAIRED 的取值分钟可空
+     * （升级过渡日会配到没有取值分钟键的历史零点行）。零 composer 引用（bean 字节码隔离边界）。
+     */
+    @Value
+    private static class SpanZeroTrigger {
+
+        /** 配对到的零点记录 id；MANUAL/无漂移为 null */
+        Long recordId;
+
+        /** 零点漂移读数 ppb；null = 无漂移可减 */
+        Float zeroResponsePpb;
+
+        /** 漂移读数的取值分钟；MANUAL/历史零点行缺键为 null */
+        Instant valueMinute;
+
+        /** 漂移来源词汇（PAIRED/MANUAL）；null = 无漂移 */
+        String zeroResponseSource;
+
+        static final SpanZeroTrigger NONE = new SpanZeroTrigger(null, null, null, null);
+
+        static SpanZeroTrigger of(Long recordId, Float zeroResponsePpb, Instant valueMinute, String zeroResponseSource) {
+            return new SpanZeroTrigger(recordId, zeroResponsePpb, valueMinute, zeroResponseSource);
+        }
     }
 }

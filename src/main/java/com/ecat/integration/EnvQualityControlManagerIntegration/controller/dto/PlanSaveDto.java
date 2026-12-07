@@ -71,7 +71,10 @@ public class PlanSaveDto {
     /** 量程百分比序列（0~1 升序 ≥2 项；空 = composer 默认序列，FR-01-33） */
     private List<Float> pointPercents;
 
-    /** 阶段时长覆盖（稀疏；key 白名单见 01 §6 参数表 14 键，值正整数秒） */
+    /** 设备零点漂移（内部 ppb；界面 CO 为 ppm、其余 ppb，提交时换算）。空 = 按系统配对规则；非空 = 触发时不做配对，来源记 MANUAL */
+    private BigDecimal zeroResponseManualPpb;
+
+    /** 阶段时长覆盖（稀疏；key 词汇共 21 个——16 个有效白名单键（含稳定度七键）+ 5 个废弃键（保存即拒收），见 01 §6 参数表，值正整数秒） */
     private Map<String, Object> durationOverrides;
 
     /** 有效期起（ISO-8601，可空） */

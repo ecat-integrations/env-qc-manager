@@ -361,6 +361,79 @@ class QcLiveProcessPayloadTest {
                 "note=" + payload.get("markLineNote"));
     }
 
+    /** 只检查记录按族并入目标浓度线（记录码 8/9）：零点只检查=0；跨度只检查=标气浓度；
+     * 不得落「多点/序列判定」提示——只检查是单一目标判定，静默丢线=面板错误提示。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void markLine_zeroCheckOnly_zeroTarget_spanCheckOnly_standardGas() {
+        // 沿 admNotLoaded 用例形态（ADM 未注册的 core：markLine 只依赖 record）
+        EcatCore core = mock(EcatCore.class);
+        IntegrationRegistry integrations = mock(IntegrationRegistry.class);
+        when(core.getIntegrationRegistry()).thenReturn(integrations);
+        when(integrations.getIntegration(ADM_COORDINATE)).thenReturn(null);
+
+        Map<String, Object> zero = QcLiveProcessPayload.build(core, baseRecord("1", "8")); // SO2，零点检查
+        Map<String, Object> zeroLine = (Map<String, Object>) zero.get("markLine");
+        assertEquals(0.0d, (Double) zeroLine.get("value"), 1e-6, "只检查零点目标线 = 0");
+        assertEquals("ppb", zeroLine.get("unit"));
+        assertEquals("零点目标", zeroLine.get("label"));
+        assertNull(zero.get("markLineNote"), "不得落「无单一目标浓度线」提示");
+
+        // 标气浓度口径同既有 runningNoxRecord 用例：完成时冻结的 standardValue=400ppb
+        QcmRecord spanRecord = baseRecord("1", "9"); // SO2，跨度检查
+        spanRecord.setStandardValue(new BigDecimal("400.0"));
+        Map<String, Object> span = QcLiveProcessPayload.build(core, spanRecord);
+        Map<String, Object> spanLine = (Map<String, Object>) span.get("markLine");
+        assertEquals(400.0d, (Double) spanLine.get("value"), 1e-6, "标气浓度 400 ppb");
+        assertEquals("ppb", spanLine.get("unit"));
+        assertEquals("标气浓度", spanLine.get("label"));
+        assertNull(span.get("markLineNote"));
+    }
+
+    /** 统一修约守卫：attrs.value 与 points.v 后端单点修约——统一 3 位 HALF_EVEN、与报告机器值同源；
+     *  平局取偶 14.9345→14.934、14.9355→14.936；契约形态不变（number/null）。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void valueAndV_roundedByDisplayDecimals() {
+        AirDeviceDataSdk sdk = mock(AirDeviceDataSdk.class);
+        when(sdk.listStatParams()).thenReturn(Arrays.asList(
+                meta("logicdevice.nox", "no", "一氧化氮浓度", AdmParamKind.MONITOR),
+                meta("logicdevice.nox", "no2", "二氧化氮浓度", AdmParamKind.MONITOR),
+                meta("logicdevice.nox", "nox", "氮氧化物浓度", AdmParamKind.MONITOR)));
+        when(sdk.queryLatest(anyList(), eq("AirVolumeUnit.PPB"))).thenReturn(Arrays.asList(
+                sample("no", Instant.ofEpochMilli(1_700_000_000_000L), 15.123456789, "AirVolumeUnit.PPB", null),
+                sample("no2", Instant.ofEpochMilli(1_700_000_000_000L), 14.9345, "AirVolumeUnit.PPB", null),
+                sample("nox", Instant.ofEpochMilli(1_700_000_000_000L), 14.9355, "AirVolumeUnit.PPB", null)));
+        when(sdk.queryRawSeries(anyList(), any(Instant.class), any(Instant.class), eq("AirVolumeUnit.PPB")))
+                .thenReturn(Arrays.asList(
+                        sample("no", Instant.ofEpochMilli(1_700_000_000_000L), 15.123456789, "AirVolumeUnit.PPB", null),
+                        sample("no", Instant.ofEpochMilli(1_700_000_100_000L), 14.9345, "AirVolumeUnit.PPB", null),
+                        sample("no", Instant.ofEpochMilli(1_700_000_200_000L), 14.9355, "AirVolumeUnit.PPB", null)));
+
+        QcmRecord record = baseRecord("2", "1");
+        record.setStartTime(Instant.now().minus(Duration.ofMinutes(10)));
+        Map<String, Object> payload = QcLiveProcessPayload.build(coreWithSdk(sdk), record);
+
+        List<Map<String, Object>> attrs = (List<Map<String, Object>>) payload.get("attrs");
+        Map<String, Object> noRow = attrs.stream()
+                .filter(r -> "no".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
+        assertEquals(15.123, (Double) noRow.get("value"), 0d, "attrs.value 按 DISPLAY_DECIMALS 修约");
+        Map<String, Object> no2Row = attrs.stream()
+                .filter(r -> "no2".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
+        assertEquals(14.934, (Double) no2Row.get("value"), 0d, "平局 14.9345 取偶");
+        Map<String, Object> noxRow = attrs.stream()
+                .filter(r -> "nox".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
+        assertEquals(14.936, (Double) noxRow.get("value"), 0d, "平局 14.9355 取偶");
+
+        List<Map<String, Object>> series = (List<Map<String, Object>>) payload.get("series");
+        Map<String, Object> noSeries = series.stream()
+                .filter(s -> "no".equals(s.get("attrId"))).findFirst().orElseThrow(AssertionError::new);
+        List<Map<String, Object>> points = (List<Map<String, Object>>) noSeries.get("points");
+        assertEquals(15.123, (Double) points.get(0).get("v"), 0d, "points.v 同型同修约");
+        assertEquals(14.934, (Double) points.get(1).get("v"), 0d);
+        assertEquals(14.936, (Double) points.get(2).get("v"), 0d);
+    }
+
     // ---------- 测试装置（mock ADM SDK 接口 + registry，不 mock ADM 内部实现类） ----------
 
     private static QcmRecord baseRecord(String parameterCode, String qcTypeCode) {

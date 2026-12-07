@@ -1,10 +1,20 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service.impl;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -14,6 +24,9 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.StopOutcome;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 
 import static com.ruoyi.common.utils.SecurityUtils.getUsername;
 
@@ -26,6 +39,9 @@ import static com.ruoyi.common.utils.SecurityUtils.getUsername;
 @Service
 public class QcmRecordServiceImpl implements IQcmRecordService
 {
+    /** 读出塑形的坏数据告警（static 塑形方法引用，随类不随实例）。 */
+    private static final Logger log = LoggerFactory.getLogger(QcmRecordServiceImpl.class);
+
     @Autowired
     private QcmRecordMapper qcmRecordMapper;
 
@@ -62,15 +78,30 @@ public class QcmRecordServiceImpl implements IQcmRecordService
     }
 
     /**
+     * 记录详情读出（详情弹窗族专用）：同源取数 + 读出展示塑形。SDK（QualityControlSdkImpl）与
+     * 报告生成链共用 {@link #selectQcmRecordById} 的原值，塑形若落原值方法会外溢到外部契约；
+     * 单列本方法把「给人看的详情面」与「判定证据面」分开。
+     */
+    @Override
+    public QcmRecord selectQcmRecordDetailById(Long id)
+    {
+        return roundResultMetricsForDisplay(qcmRecordMapper.selectById(id));
+    }
+
+    /**
      * 查询质控记录列表
      *
      * @param qcmRecord 质控记录
-     * @return 质控记录
+     * @return 质控记录（execution_log 已按详情展示口径塑形；导出 VO 不含该大字段，落库原串不动）
      */
     @Override
     public List<QcmRecord> selectQcmRecordList(QcmRecord qcmRecord)
     {
-        return qcmRecordMapper.selectList(qcmRecord);
+        List<QcmRecord> records = qcmRecordMapper.selectList(qcmRecord);
+        for (QcmRecord record : records) {
+            roundResultMetricsForDisplay(record);
+        }
+        return records;
     }
 
     /**
@@ -194,5 +225,260 @@ public class QcmRecordServiceImpl implements IQcmRecordService
             }
         }
         return now;
+    }
+
+    /** 详情读出塑形的指标键（execution_log 内，详情弹窗实际渲染的浓度结果与计算结果全量）：标量与数值列表同名同修约。
+     * 浓度键之外含 slope/intercept/standardDeviation/relativeError——composer 裸 float 统计量，前端已去除写死位数、
+     * 只展示下发值，读出不修约则浮点长尾直达界面（弹窗所有计算结果统一 3 位）。
+     * deviceStdGas 为展示键、devicesStdGas 为不展示的兼容孪生键（落库双写同值），两键同修约避免口径分叉。 */
+    private static final Set<String> CONCENTRATION_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "deviceValue", "deviceValues", "stdValue", "stdValues", "resultValue", "checkPassLimit",
+            "checkCalibLimit", "verificationValue", "mean", "deviceStdGas", "devicesStdGas",
+            "checkData", "precision", "efficiency",
+            "slope", "intercept", "standardDeviation", "relativeError")));
+
+    /** 浓度读数/均值列表键前缀：origNo 与 remNo 开头的键（含 Nox/No2 变体）各轮读数与均值。 */
+    private static final String[] CONCENTRATION_METRIC_KEY_PREFIXES = {"origNo", "remNo"};
+
+    /** 设备系数快照的数值展示键：四个校准系数按统一 3 位修约；channel/reason 等文本键不动。 */
+    private static final Set<String> DEVICE_COEFF_NUMERIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "slopeBefore", "interceptBefore", "slopeAfter", "interceptAfter")));
+
+    /**
+     * 详情读出塑形（设计 §3.8：修约只在后端，前端只展示）：execution_log 的浓度类指标按统一 3 位
+     * HALF_EVEN 收敛、相关系数保 4 位后随返回值下发。根级与 result 分支都过一遍（判定日志两种落串形态并存），
+     * 非数值/布尔/文本键一律不动；只改返回值，落库原串与判定证据不动。非 JSON 历史串无结构可塑，原样返回。
+     * 设备系数快照（deviceCoeffs）与所减零点漂移（zeroResponsePpb）同在展示面修约，先于 execution_log
+     * 判空——存量记录无判定日志也可能有系数快照。
+     * 日志来源的取值分钟键（params/result/稳定度轨迹）由 UTC ISO 串改写为站点时区展示串，与记录列
+     * @JsonFormat 的本地时间上屏同口径；稳定度评估轨迹（单轨迹与轨迹数组）里的窗口值与波动 P 同口径修约。
+     */
+    private static QcmRecord roundResultMetricsForDisplay(QcmRecord record) {
+        if (record == null) {
+            return record;
+        }
+        record.setDeviceCoeffs(roundDeviceCoeffsForDisplay(record.getDeviceCoeffs(), record.getId()));
+        if (record.getZeroResponsePpb() != null) {
+            record.setZeroResponsePpb(record.getZeroResponsePpb()
+                    .setScale(ReportFormatSupport.DISPLAY_DECIMALS, ReportFormatSupport.DISPLAY_ROUNDING));
+        }
+        if (record.getExecutionLog() == null || record.getExecutionLog().trim().isEmpty()) {
+            return record;
+        }
+        Map<String, Object> root = QualityControlExecutionLogHelper.parseRootMap(record.getExecutionLog());
+        if (root.isEmpty()) {
+            return record;
+        }
+        formatLogMinuteKeysForDisplayInPlace(root);
+        roundMetricsInPlace(root);
+        roundStabilityTracesInPlace(root);
+        Object result = root.get("result");
+        if (result instanceof Map) {
+            roundMetricsInPlace(castMap(result));
+        } else if (result instanceof List) {
+            for (Object row : (List<?>) result) {
+                if (row instanceof Map) {
+                    roundMetricsInPlace(castMap(row));
+                }
+            }
+        }
+        record.setExecutionLog(JsonUtils.toJsonString(root));
+        return record;
+    }
+
+    /** 设备系数读出修约（详情展示面；存储与 SDK 走 {@link #selectQcmRecordById} 的原值不动）：四个数值字段
+     * 非 null 按统一 3 位修约、校准后未发生的 null 如实保留，channel/reason 文本不动。NULL/空白原样返回
+     * （无快照的存量记录如实为 null）。畸形 JSON/元素形态不符回退原串并带 recordId 告警——读出口（列表+
+     * 单条详情）一条坏行不得让整页 500、坏行反而不可见；原串回退保证坏行可见、系数错用风险由告警暴露
+     * （SDK 契约面 parseDeviceCoefficients 维持硬抛）。 */
+    private static String roundDeviceCoeffsForDisplay(String deviceCoeffsJson, Long recordId) {
+        if (deviceCoeffsJson == null || deviceCoeffsJson.trim().isEmpty()) {
+            return deviceCoeffsJson;
+        }
+        try {
+            List<Object> rows = JsonUtils.parseList(deviceCoeffsJson, Object.class);
+            List<Object> shaped = new ArrayList<>(rows.size());
+            for (Object row : rows) {
+                Map<?, ?> coeff = (Map<?, ?>) row;
+                // LinkedHashMap 保持写入侧六键序：重塑串键序与落库串一致，展示/比对确定性不降级
+                Map<String, Object> shapedRow = new LinkedHashMap<>(coeff.size());
+                for (Map.Entry<?, ?> entry : coeff.entrySet()) {
+                    String key = String.valueOf(entry.getKey());
+                    shapedRow.put(key, DEVICE_COEFF_NUMERIC_KEYS.contains(key) && entry.getValue() instanceof Number
+                            ? ReportFormatSupport.roundForDisplay(((Number) entry.getValue()).doubleValue())
+                            : entry.getValue());
+                }
+                shaped.add(shapedRow);
+            }
+            return JsonUtils.toJsonString(shaped);
+        } catch (RuntimeException e) {
+            log.warn("device_coeffs 非法 JSON，读出回退原串（坏行可见不拖垮整页）: recordId={}", recordId, e);
+            return deviceCoeffsJson;
+        }
+    }
+
+    /** 就地修约一个结果分支：命中浓度键的数值/数值列表按 DISPLAY_DECIMALS 收敛（列表 null 位保留），
+     * correlation 与 calibration_curve.r 按 CORRELATION_DECIMALS 保 4 位，其余键原样。 */
+    private static void roundMetricsInPlace(Map<String, Object> metrics) {
+        for (Map.Entry<String, Object> entry : metrics.entrySet()) {
+            String key = entry.getKey();
+            if ("correlation".equals(key)) {
+                entry.setValue(roundScaled(entry.getValue(), ReportFormatSupport.CORRELATION_DECIMALS));
+                continue;
+            }
+            if ("calibration_curve".equals(key) && entry.getValue() instanceof Map) {
+                Map<String, Object> curve = castMap(entry.getValue());
+                curve.put("r", roundScaled(curve.get("r"), ReportFormatSupport.CORRELATION_DECIMALS));
+                continue;
+            }
+            if (!isConcentrationMetricKey(key)) {
+                continue;
+            }
+            Object value = entry.getValue();
+            if (value instanceof Number) {
+                entry.setValue(ReportFormatSupport.roundForDisplay(((Number) value).doubleValue()));
+            } else if (value instanceof List) {
+                List<?> values = (List<?>) value;
+                List<Object> rounded = new ArrayList<>(values.size());
+                for (Object item : values) {
+                    rounded.add(item instanceof Number
+                            ? ReportFormatSupport.roundForDisplay(((Number) item).doubleValue()) : item);
+                }
+                entry.setValue(rounded);
+            }
+        }
+    }
+
+    private static boolean isConcentrationMetricKey(String key) {
+        if (CONCENTRATION_METRIC_KEYS.contains(key)) {
+            return true;
+        }
+        for (String prefix : CONCENTRATION_METRIC_KEY_PREFIXES) {
+            if (key.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 稳定度轨迹读出修约（递归下钻）：轨迹容器形态有单轨迹（deviceStability/verificationStability）与
+     * 轨迹数组（多点/精密度/准确度 stabilities[]、转换率四组 *Stabilities[]），不穷举容器键、只认
+     * evaluations 载荷——命中轨迹即逐评估项修约 windowValues[]（逐元素，null 位保留）与 p，
+     * 与读数列表同口径（DISPLAY_DECIMALS）；评估项的 atMinute 分钟串由
+     * {@link #formatLogMinuteKeysForDisplayInPlace} 先行改写为站点时区展示串（本步不重复处理），
+     * elapsedSeconds/bucketsSeen/stable/valid/statusesSummary/outcome 等轨迹键一律原样。
+     * 只改读出展示，落库原串不动。
+     */
+    private static void roundStabilityTracesInPlace(Map<String, Object> metrics) {
+        for (Object value : metrics.values()) {
+            roundStabilityValueInPlace(value);
+        }
+    }
+
+    private static void roundStabilityValueInPlace(Object value) {
+        if (value instanceof Map) {
+            Map<String, Object> map = castMap(value);
+            Object evaluations = map.get("evaluations");
+            if (evaluations instanceof List) {
+                for (Object evaluation : (List<?>) evaluations) {
+                    if (evaluation instanceof Map) {
+                        roundEvaluationInPlace(castMap(evaluation));
+                    }
+                }
+            }
+            for (Object child : map.values()) {
+                roundStabilityValueInPlace(child);
+            }
+        } else if (value instanceof List) {
+            for (Object item : (List<?>) value) {
+                roundStabilityValueInPlace(item);
+            }
+        }
+    }
+
+    /** 单评估项修约：只动 windowValues（逐元素）与 p 两个键，其余键原样。 */
+    private static void roundEvaluationInPlace(Map<String, Object> evaluation) {
+        Object windowValues = evaluation.get("windowValues");
+        if (windowValues instanceof List) {
+            List<?> values = (List<?>) windowValues;
+            List<Object> rounded = new ArrayList<>(values.size());
+            for (Object item : values) {
+                rounded.add(item instanceof Number
+                        ? ReportFormatSupport.roundForDisplay(((Number) item).doubleValue()) : item);
+            }
+            evaluation.put("windowValues", rounded);
+        }
+        Object p = evaluation.get("p");
+        if (p instanceof Number) {
+            evaluation.put("p", ReportFormatSupport.roundForDisplay(((Number) p).doubleValue()));
+        }
+    }
+
+    /** 相关系数位修约：与 DISPLAY_DECIMALS 同一舍入模式（HALF_EVEN），仅位数不同；非数值原样返回。 */
+    private static Object roundScaled(Object value, int scale) {
+        if (!(value instanceof Number)) {
+            return value;
+        }
+        return BigDecimal.valueOf(((Number) value).doubleValue())
+                .setScale(scale, ReportFormatSupport.DISPLAY_ROUNDING).doubleValue();
+    }
+
+    /**
+     * 日志来源分钟键的读出显示改写：params.zeroResponseMinute、result 的 *Minute/*Minutes、
+     * 稳定度轨迹 evaluations[].atMinute 落库为 UTC ISO 串（契约定的存储形态，composer/报告/冻结解析共用），
+     * 详情弹窗与记录列同屏对照时差整时区且按轨迹分钟回查 ADM 落空——读出统一改写为站点时区
+     * 「yyyy-MM-dd HH:mm:ss」（时区同源 {@link ReportFormatSupport#reportZone()}，与记录列 @JsonFormat
+     * 上屏口径一致）。递归下钻根级/结果分支/轨迹容器；改写只命中键名为 *Minute/*Minutes 且值为 ISO 时刻串
+     * 的入口：标量串直转、列表逐元素同转（非串/不可解析元素与其它键一律原样，不猜形态）；只改返回值，
+     * 落库原串与 SDK 契约面（selectQcmRecordById）不动。
+     */
+    private static void formatLogMinuteKeysForDisplayInPlace(Map<String, Object> metrics) {
+        for (Map.Entry<String, Object> entry : metrics.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (isMinuteKey(key)) {
+                if (value instanceof String) {
+                    entry.setValue(displayMinuteOrSame((String) value));
+                } else if (value instanceof List) {
+                    List<?> items = (List<?>) value;
+                    List<Object> formatted = new ArrayList<>(items.size());
+                    for (Object item : items) {
+                        formatted.add(item instanceof String ? displayMinuteOrSame((String) item) : item);
+                    }
+                    entry.setValue(formatted);
+                }
+                // 分钟值是展示串或串列表，无结构可下钻
+                continue;
+            }
+            if (value instanceof Map) {
+                formatLogMinuteKeysForDisplayInPlace(castMap(value));
+            } else if (value instanceof List) {
+                for (Object item : (List<?>) value) {
+                    if (item instanceof Map) {
+                        formatLogMinuteKeysForDisplayInPlace(castMap(item));
+                    }
+                }
+            }
+        }
+    }
+
+    /** 分钟键名匹配：evaluations[].atMinute 以 Minute 结尾自然命中，列表键以 Minutes 结尾。 */
+    private static boolean isMinuteKey(String key) {
+        return key.endsWith("Minute") || key.endsWith("Minutes");
+    }
+
+    /** ISO-8601 时刻串 → 站点时区展示串；非时刻串（历史/非 ISO 值）不是分钟语义，原样返回不猜。 */
+    private static String displayMinuteOrSame(String raw) {
+        try {
+            return ReportFormatSupport.formatMinuteDisplay(Instant.parse(raw));
+        } catch (DateTimeParseException e) {
+            return raw;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object value) {
+        return (Map<String, Object>) value;
     }
 }

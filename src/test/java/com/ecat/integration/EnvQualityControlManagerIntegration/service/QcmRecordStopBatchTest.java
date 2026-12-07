@@ -69,7 +69,7 @@ class QcmRecordStopBatchTest {
         when(registry.getIntegration("integration-env-qc-manager")).thenReturn(entry);
         QcmExecutionOrchestrator orchestrator = new QcmExecutionOrchestrator(
                 mock(IQcmRecordService.class), mock(QcmPlanMapper.class), mapper, core,
-                mock(ResultSnapshotWriter.class));
+                mock(ResultSnapshotWriter.class), mock(ZeroRecordPairingService.class));
         service = new QcmRecordServiceImpl(mapper, orchestrator);
     }
 

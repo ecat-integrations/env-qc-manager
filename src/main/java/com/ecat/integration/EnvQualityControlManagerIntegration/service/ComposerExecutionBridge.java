@@ -1,25 +1,39 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
+import com.ecat.core.EcatCore;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.EnvAirDeviceManagerIntegration;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.api.AirDeviceDataSdk;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkParamKey;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkStatRow;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.support.AdmIntervalMode;
+import com.ecat.integration.EnvAirDeviceManagerIntegration.support.StatGranularity;
 import com.ecat.integration.EnvCalibrationComposerIntegration.AbstractCalibrationFlow;
 import com.ecat.integration.EnvCalibrationComposerIntegration.CheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.EnvCalibrationComposerIntegration;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorResultBase;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorStoppedException;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorType;
+import com.ecat.integration.EnvCalibrationComposerIntegration.MinuteStatSource;
+import com.ecat.integration.EnvCalibrationComposerIntegration.MinuteStatSourceException;
+import com.ecat.integration.EnvCalibrationComposerIntegration.MinuteStatValue;
 import com.ecat.integration.EnvCalibrationComposerIntegration.MissingDevice;
 import com.ecat.integration.EnvCalibrationComposerIntegration.MultiZeroCheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PhaseExecutionRecord;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PhaseInfo;
+import com.ecat.integration.EnvCalibrationComposerIntegration.ReadingSourceResolver;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.logic.LogicDeviceBindingIds;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ExecutionStatusEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QcLiveProcessPayload;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,14 +74,11 @@ final class ComposerExecutionBridge {
         return ExecutorType.getEnum(qcEnum.getClassName());
     }
 
-    /** 启动 composer flow，返回其结果 future（编排器侧只作 Object 透传，勿引具体类型）。 */
+    /** 启动 composer flow（5.0.0 唯一执行入口：读数源解析器必传），返回其结果 future。空 flowParams 传空 Map，无「不带参数」分支。 */
     static Object execute(Object composerObj, Object execTypeObj, String gasForComposer,
-                          Map<String, Object> flowParams) {
-        EnvCalibrationComposerIntegration composer = (EnvCalibrationComposerIntegration) composerObj;
-        ExecutorType execType = (ExecutorType) execTypeObj;
-        return flowParams.isEmpty()
-                ? composer.execute(execType, gasForComposer)
-                : composer.execute(execType, gasForComposer, flowParams);
+                          Map<String, Object> flowParams, Object resolverObj) {
+        return ((EnvCalibrationComposerIntegration) composerObj).execute((ExecutorType) execTypeObj, gasForComposer,
+                flowParams, (ReadingSourceResolver) resolverObj);
     }
 
     /** 取当前运行 flow 句柄（编排器存入 executorMap，值类型保持 Object）。 */
@@ -125,8 +136,10 @@ final class ComposerExecutionBridge {
             final String stopOperator = owner.takeStopOperator(records);
             // multi 信封逐气分发（composer 契约：flow 级失败无信封走异常通道，正常完成必携 N 气
             // 子结果）：先整体解析再逐行落库——任一行缺子结果即契约破裂，先于任何行落终态抛出，
-            // 整批走通用异常通道 FAILED，杜绝「部分行已 SUCCESS、部分行无终态」的半分发状态
-            final Map<Long, CheckResult> gasSubResults = qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK
+            // 整批走通用异常通道 FAILED，杜绝「部分行已 SUCCESS、部分行无终态」的半分发状态。
+            // 两个多仪器零点类型共用同一信封返回形态（检查及校准与只检查仅计划侧语义不同）
+            final Map<Long, CheckResult> gasSubResults = (qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK
+                    || qcEnum == QualityControlTypeEnum.MULTI_ZERO_CHECK_ONLY)
                     && result instanceof MultiZeroCheckResult
                     ? resolveGasSubResults(records, ((MultiZeroCheckResult) result).getGasResults())
                     : null;
@@ -378,5 +391,89 @@ final class ComposerExecutionBridge {
             sb.append("；校准仪未配置，产气由人工操作");
         }
         return sb.toString();
+    }
+
+    /**
+     * 构造 ADM 分钟数据源解析器（触发前预检点）：ADM 未加载或数据 SDK 未就绪即抛明确异常——
+     * 没有数据源不静默降级，也不产生执行记录。返回 Object：bean 侧只透传，composer 类型不进 bean 常量池。
+     */
+    static Object admReadingSourceResolver(Object core) {
+        EcatCore ecatCore = (EcatCore) core;
+        if (ecatCore == null || ecatCore.getIntegrationRegistry() == null) {
+            throw new IllegalStateException("分钟数据源不可用：EcatCore / IntegrationRegistry 不可用");
+        }
+        EnvAirDeviceManagerIntegration adm = (EnvAirDeviceManagerIntegration) ecatCore.getIntegrationRegistry()
+                .getIntegration(QcLiveProcessPayload.ADM_INTEGRATION_COORDINATE);
+        if (adm == null) {
+            throw new IllegalStateException("分钟数据源不可用：ADM 集成("
+                    + QcLiveProcessPayload.ADM_INTEGRATION_COORDINATE + ")未加载");
+        }
+        // ADM 未就绪时 getAirDeviceDataSdk() 自己抛 IllegalStateException（EnvAirDeviceManagerIntegration 契约），
+        // 不返回 null——这里把该异常转成带统一前缀的失败；不写 null 分支（与 SDK 真实契约不符，属猜测兜底）
+        AirDeviceDataSdk sdk;
+        try {
+            sdk = adm.getAirDeviceDataSdk();
+        } catch (IllegalStateException e) {
+            throw new IllegalStateException("分钟数据源不可用：ADM 数据 SDK 未就绪（" + e.getMessage() + "）", e);
+        }
+        AdmMinuteStatSourceAdapter adapter = new AdmMinuteStatSourceAdapter(sdk);
+        return (ReadingSourceResolver) logicDeviceUniqueId -> adapter;
+    }
+
+    /** ADM 分钟数据源适配器：与 composer-api 的同名适配器同模式，各持一份薄胶水（省约 30 行搬运不值得换一条模块依赖）。 */
+    static final class AdmMinuteStatSourceAdapter implements MinuteStatSource {
+        /** 时标模式按业务规则固定为后时标（国标默认）；全类唯一的时标常量，日后改为可选只动此处。 */
+        private static final AdmIntervalMode INTERVAL_MODE = AdmIntervalMode.BACK;
+        private static final Duration MINUTE = Duration.ofMinutes(1);
+        private final AirDeviceDataSdk sdk;
+
+        AdmMinuteStatSourceAdapter(AirDeviceDataSdk sdk) {
+            this.sdk = sdk;
+        }
+
+        @Override
+        public List<MinuteStatValue> read(String logicDeviceUniqueId, String attrId, Instant fromMinute, int minuteCount) {
+            // 零宽窗（minuteCount=0，尚无任何已关闭分钟）语义上就是空集：直接返回空列表不触 SDK——
+            // 此时映射出的 start==end 在 SDK 的 start<end 契约下不可表达，真发出去只会被 validate 拒绝
+            if (minuteCount == 0) {
+                return new ArrayList<>();
+            }
+            // 负值是上游算术缺陷外溢（映射出 start>end 的倒挂窗）：明确抛出不静默吞，上下文带全
+            // 设备/属性/窗口起点/条数四元组，供上游失败留痕定位
+            if (minuteCount < 0) {
+                throw new IllegalArgumentException("minuteCount 不能为负（logicDeviceUniqueId=" + logicDeviceUniqueId
+                        + " attrId=" + attrId + " fromMinute=" + fromMinute + " minuteCount=" + minuteCount + "）");
+            }
+            // 后时标：窗口 (L, R] 的入库行标为 R——「窗口起点为 M 的那一分钟」对应 data_time = M + 1 分钟的行。
+            // end 的 +1 分钟即由此而来：minuteCount 条分钟的行标占 [M+1min, M+minuteCount min]，SDK 按
+            // [start,end) 前闭后开过滤 data_time，右端须再让一分钟才不吞掉最末一条想要的行
+            Instant start = fromMinute.plus(MINUTE);
+            Instant end = fromMinute.plus(MINUTE.multipliedBy(minuteCount + 1L));
+            List<SdkStatRow> rows;
+            try {
+                rows = sdk.queryStat(Collections.singletonList(SdkParamKey.builder()
+                        .logicDeviceUniqueId(logicDeviceUniqueId).attrId(attrId).build()),
+                        StatGranularity.MINUTE, INTERVAL_MODE, start, end);
+            } catch (RuntimeException e) {
+                // 五参构造（设备、属性、窗口、原因、cause）带上下文走 composer 失败通道，查询异常原样留因
+                throw new MinuteStatSourceException(logicDeviceUniqueId, attrId, fromMinute, minuteCount, e);
+            }
+            List<MinuteStatValue> out = new ArrayList<>(rows.size());
+            for (SdkStatRow row : rows) {
+                out.add(MinuteStatValue.builder()
+                        .minute(row.getDataTime().minus(MINUTE))
+                        .value(row.getValue() == null ? null : row.getValue().floatValue())   // 有行无值=该分钟不可用，null 如实透传
+                        .unit(row.getUnit())
+                        .valid(row.isValid())
+                        // statuses 透传：SDK 行自带枚举名列表原样逗号连接（ADM SDK 契约：statuses 为枚举名逗号串），
+                        // 不做众数/失效类计算——本桥与 composer-api 的适配器规则同为透传
+                        .statuses(row.getStatuses() == null ? null : String.join(",", row.getStatuses()))
+                        .sampleCount((int) row.getTotalCount())
+                        .build());
+            }
+            return out;
+        }
+
+        /** 标记摘要不在此做：statuses 原样透传（见 read 内注释），两个 ADM 适配器规则同为透传。 */
     }
 }

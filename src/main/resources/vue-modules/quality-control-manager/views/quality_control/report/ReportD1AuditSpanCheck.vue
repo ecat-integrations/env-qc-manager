@@ -15,7 +15,7 @@
         <td>标气来源及编号</td>
         <td colspan="2">{{ reportData.instrument_info.gas_source + " " + reportData.instrument_info.gas_no }}</td>
         <td>标气浓度</td>
-        <td colspan="2">{{ reportData.instrument_info.gas_concentration }}</td>
+        <td colspan="2">{{ formatReportValue(reportData.instrument_info, 'gas_concentration') }}</td>
       </tr>
       <tr>
         <td>使用满量程</td>
@@ -38,16 +38,16 @@
       <tr v-for="(point, index) in reportData.calibration_points" :key="index">
         <td>{{ point.point_name }}</td>
         <td>{{ point.check_time }}</td>
-        <td>{{ point.check_concentration }}</td>
-        <td>{{ point.standard_concentration }}</td>
-        <td>{{ point.check_data }}</td>
+        <td>{{ formatReportValue(point, 'check_concentration') }}</td>
+        <td>{{ formatReportValue(point, 'standard_concentration') }}</td>
+        <td>{{ formatReportValue(point, 'check_data') }}</td>
         <td>{{ point.calibration_value }}</td>
       </tr>
 
       <!-- 漂移部分 -->
       <tr>
         <td>跨度漂移(%)</td>
-        <td colspan="5">{{reportData.span_drift_result}}</td>
+        <td colspan="5">{{ formatReportValue(reportData, 'span_drift_result') }}</td>
       </tr>
 
       <!-- 关键参数部分：正常范围占 2 列 -->
@@ -89,6 +89,7 @@
 <script setup>
 import { computed, defineProps } from 'vue';
 import { formatReportRemarkDisplay } from './formatReportRemarkDisplay.js';
+import { formatReportValue } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {

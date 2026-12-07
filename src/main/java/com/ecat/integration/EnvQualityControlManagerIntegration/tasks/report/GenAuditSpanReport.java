@@ -20,11 +20,15 @@ import java.util.Map;
 
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendConcUnit;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendKeySnapshotRows;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.concMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloat;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.enrichKeyParameterRowsForReport;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.fmtReportTime;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatConcDisplayNumber;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.isCoReportGas;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.plainEvaluationIfNotJson;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.stdGasMachineValue;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum.AUDIT_SPAN_CHECK;
 
 /**
@@ -92,6 +96,10 @@ public class GenAuditSpanReport extends ReportGenerator {
         }
         String gasConcentration = resolveReportStdGasConcentration(records_0);
         report.setGasConcentration(gasConcentration);
+        // 标气浓度机器值（受理定格档案对）：与展示串赋值同源，供报告 JSON 兄弟键读取
+        ReportValue gasMachine = stdGasMachineValue(report.getGasType(), records_0);
+        report.setGasConcentrationNum(gasMachine.getNum());
+        report.setGasConcentrationUnit(gasMachine.getUnit());
 
         List<String> auditRemarkLines = new ArrayList<>();
         boolean coByParameter = isCoReportGas(report.getGasType());
@@ -134,6 +142,12 @@ public class GenAuditSpanReport extends ReportGenerator {
                 report.setSpanDisplayResponses(new ArrayList<>());
             }
             report.setSpanCalibrationResponse(checkDisplay);
+            // 核查/标准浓度机器值：与展示串同一换算口径（CO 为 ppm 设定值，其余 ×1000 转 ppb）落孪生字段
+            ReportValue setpointMachine = auditSetpointMachineValue(genGasConc, coByParameter);
+            report.setCheckConcentrationNum(setpointMachine.getNum());
+            report.setCheckConcentrationUnit(setpointMachine.getUnit());
+            report.setSpanStandardConcentrationNum(setpointMachine.getNum());
+            report.setSpanStandardConcentrationUnit(setpointMachine.getUnit());
         }
         report.setReportNote(String.join("\n", auditRemarkLines));
 
@@ -203,6 +217,20 @@ public class GenAuditSpanReport extends ReportGenerator {
     }
 
     /**
+     * 任务设定核查浓度机器值：与 {@link #formatAuditSetpointDisplay} 同一换算口径
+     * （CO 为 ppm 设定值原样，其余 ×1000 转 ppb）；设定缺失落空占位（机器值 null、单位照常）。
+     */
+    private static ReportValue auditSetpointMachineValue(Number genGasConc, boolean coByParameterCode) {
+        if (genGasConc == null) {
+            return ReportValue.empty(coByParameterCode ? "ppm" : "ppb");
+        }
+        double v = genGasConc.doubleValue();
+        return coByParameterCode
+                ? ReportValue.concentration(v, "ppm")
+                : ReportValue.concentration(v * 1000.0, "ppb");
+    }
+
+    /**
      * 组装报表数据
      * return reportContent 对应到数据库字段 report_content
      */
@@ -216,7 +244,7 @@ public class GenAuditSpanReport extends ReportGenerator {
         reportContent.put("report_display_type", report.getReportDisplayType());
         reportContent.put("gas_type", report.getGasType());
 
-        Map<String, String> instrumentInfo = new HashMap<>();
+        Map<String, Object> instrumentInfo = new HashMap<>();
         instrumentInfo.put("instrument_name_and_no", report.getInstrumentNameAndNo());
         instrumentInfo.put("instrument_name", report.getInstrumentName());
         instrumentInfo.put("instrument_no", report.getInstrumentNo());
@@ -225,31 +253,58 @@ public class GenAuditSpanReport extends ReportGenerator {
         instrumentInfo.put("gas_source", report.getGasSource());
         instrumentInfo.put("gas_no", report.getGasNo());
         instrumentInfo.put("gas_concentration", appendConcUnit(report.getGasConcentration(), report.getGasType()));
+        instrumentInfo.put("gas_concentration_num", report.getGasConcentrationNum());
+        instrumentInfo.put("gas_concentration_unit", report.getGasConcentrationUnit());
         reportContent.put("instrument_info", instrumentInfo);
         reportContent.put("start_time", report.getSpanStartTime());
         reportContent.put("end_time", report.getSpanEndTime());
 
         boolean coByParameter = isCoReportGas(report.getGasType());
+        String gasCode = report.getGasType();
         List<Map<String, Object>> calibrationPoints = new ArrayList<>();
         for (Map<String, String> auditCheckResultItem : report.getSpanDisplayResponses()) {
+            ReportValue checkDataMachine = concMachineValue(auditCheckResultItem.get("checkData"), gasCode);
             calibrationPoints.add(
                     new LinkedHashMap<String, Object>() {{
                         put("point_name", "自定义标点");
                         put("check_concentration", report.getCheckConcentration());
+                        put("check_concentration_num", report.getCheckConcentrationNum());
+                        put("check_concentration_unit", report.getCheckConcentrationUnit());
                         put("check_time", auditCheckResultItem.get("checkTime"));
                         put("check_data", formatAuditInstrumentReadingDisplay(auditCheckResultItem.get("checkData"), coByParameter));
+                        put("check_data_num", checkDataMachine.getNum());
+                        put("check_data_unit", checkDataMachine.getUnit());
                         put("standard_concentration", report.getSpanStandardConcentration());
+                        put("standard_concentration_num", report.getSpanStandardConcentrationNum());
+                        put("standard_concentration_unit", report.getSpanStandardConcentrationUnit());
                         put("calibration_value", "");
                     }}
             );
         }
         reportContent.put("calibration_points", calibrationPoints);
-        String gasCode = report.getGasType();
-        String fullSpan = isCoReportGas(gasCode) ? FULL_SPAN_CO : FULL_SPAN;
+        String fullSpan = coByParameter ? FULL_SPAN_CO : FULL_SPAN;
         reportContent.put("full_span", fullSpan);
+        // 满量程机器值：与展示串常量（500ppb / 50ppm）同源，同处三元产出
+        ReportValue fullSpanMachine = coByParameter
+                ? ReportValue.concentration(50, "ppm") : ReportValue.concentration(500, "ppb");
+        putMachineValue(reportContent, "full_span", fullSpanMachine);
         reportContent.put("span_drift_result", report.getSpanDriftResult());
+        putMachineValue(reportContent, "span_drift_result", auditDriftMachineValue());
         reportContent.put("key_parameters", report.getKeyParameters());
 
         return reportContent;
+    }
+
+    /**
+     * 跨度漂移机器值：源值与展示串同源（模型漂移字段；人工核查链路目前不产出漂移，
+     * 恒为空即机器值 null）；源值可解析为数值按 % 修约，非数值文本按契约 _num/_unit 双 null。
+     */
+    private ReportValue auditDriftMachineValue() {
+        String raw = report.getSpanDriftResult();
+        if (raw == null || raw.trim().isEmpty()) {
+            return ReportValue.empty(null);
+        }
+        Float drift = convertToFloat(raw);
+        return drift != null ? ReportValue.percent(drift.doubleValue()) : ReportValue.empty(null);
     }
 }

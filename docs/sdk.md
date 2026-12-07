@@ -40,14 +40,14 @@ QualityControlSdk sdk = ((EnvQualityControlManagerIntegration) core.getIntegrati
 | 枚举（api 包） | 值集 | 出现位置 |
 |---|---|---|
 | `SdkInstrument` | `SO2` `NO2` `O3` `CO` `PM10` `PM2_5` | TriggerRequest/StopReply/RunningExecution/PlanSetting/ResultFilter 的 instruments·instrument、BatchState 摘要/ExecutionResult/RecordDetail 的 instrument |
-| `SdkQcType` | `ZERO_CHECK` `SPAN_CHECK` `MULTI_CHECK` `PRECISION_CHECK` `ACCURACY_CHECK` `CONVERSION_CHECK` `AUDIT_SPAN_CHECK` `MULTI_ZERO_CHECK` | TriggerRequest/PlanSetting/ResultFilter 的 qcType、ExecutionResult/RecordDetail 的 qcType |
+| `SdkQcType` | `ZERO_CHECK` `SPAN_CHECK` `MULTI_CHECK` `PRECISION_CHECK` `ACCURACY_CHECK` `CONVERSION_CHECK` `AUDIT_SPAN_CHECK` `MULTI_ZERO_CHECK` `ZERO_CHECK_ONLY` `SPAN_CHECK_ONLY` `MULTI_ZERO_CHECK_ONLY` | TriggerRequest/PlanSetting/ResultFilter 的 qcType、ExecutionResult/RecordDetail 的 qcType |
 | `SdkTriggerSource` | `SCHEDULED` `MANUAL` `REMOTE` | RunningExecution/ExecutionResult/RecordDetail/ResultFilter 的 triggerSource |
 | `SdkExecutionStatus` | `WAITING` `RUNNING` `SUCCESS` `FAILED` `STOPPING` | BatchState 摘要 statusName、ExecutionResult/RecordDetail 的 executionStatusName |
 | `SdkReason` | `ACCEPTED` `BUSY_CONFLICT` `QUEUE_NOT_SUPPORTED` `INVALID_PARAM` `EXECUTOR_TYPE_NOT_READY` `STOP_INITIATED` `ALREADY_TERMINAL` `NOTHING_RUNNING` `RECORD_NOT_FOUND` | TriggerReply/StopReply 的 reason |
 | `SdkPlanStatus` | `ACTIVE` `PAUSED` `FINISHED` | queryPlans 入参（null=默认 ACTIVE+PAUSED）、PlanSetting.status |
 | `SdkScheduleType` | `DAILY` `WEEKLY` `MONTHLY` `ONCE` | PlanSetting.scheduleType |
 | `SdkFailureReason` | 值集=api 枚举，以代码为准（与内部 failure_reason 落库值逐一对应） | RecordDetail/ExecutionResult 的 failureReason（null=无结构化原因） |
-| `SdkDurationKey` | 值集=api 枚举，以代码为准（与计划参数时长键白名单同源） | TriggerRequest.durationOverrides 的键 |
+| `SdkDurationKey` | 值集=api 枚举，以代码为准（与计划参数时长键白名单同源；含 5 个 @Deprecated 废弃键 `STABLE_TIME_SECONDS`/`SAMPLE_COUNT`/`SAMPLE_INTERVAL_SECONDS`/`VERIFICATION_STABLE_TIME_SECONDS`/`VERIFICATION_SAMPLE_COUNT`——常量保留但传入即被校验拒收） | TriggerRequest.durationOverrides 的键 |
 
 **典型时序**（触发→轮询→结果 / 先看再停）：
 
@@ -88,7 +88,7 @@ SdkTriggerReply trigger(SdkTriggerRequest request)
 ```
 
 - **受理即返**：accepted=true 时回执带 `batchId`/`recordIds`/`triggerRequestId` 三句柄（关系见 §5.3）且 `reason=ACCEPTED`；执行异步，结果靠 `queryExecution` 轮询。
-- **参数域**：`qcType`（`SdkQcType` 8 值，见 §2 速查表）+ `instruments`（`List<SdkInstrument>`）——未知词汇编译期即写不出，不再有「字符串拼错运行期才炸」；跨度/人工核查需 `concentrationPpb`，多点/准确度需 `pointPercents`——合法性由 qcm 内部**与计划参数同一套校验器**判定（非法逐字段报错，不静默修正）。
+- **参数域**：`qcType`（`SdkQcType` 11 值，见 §2 速查表）+ `instruments`（`List<SdkInstrument>`）——未知词汇编译期即写不出，不再有「字符串拼错运行期才炸」；跨度/人工核查需 `concentrationPpb`，多点/准确度需 `pointPercents`——合法性由 qcm 内部**与计划参数同一套校验器**判定（非法逐字段报错，不静默修正）。`*_CHECK_ONLY` 三个只检查类型不接受 `calibrationPolicy` 与校准段时长键（`calibrationTimeSeconds`、`verificationMaxWaitSeconds`、`verificationWindowSize`）。
 - **单飞互斥**：任一时刻至多 1 个运行批次。并发触发被 BUSY 拒绝（见下表），SDK 不支持排队（`allowQueue=true` 直接拒）——排队/重试策略由消费方自持。
 - **拒绝矩阵**（`accepted=false`，`reason` 为 `SdkReason` 枚举值；接口 `REASON_*` String 常量已删除，枚举取代）：
 
@@ -163,7 +163,7 @@ List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter)
 
 ### 4.2 触发族
 
-- `SdkTriggerRequest`：`qcType`（**SdkQcType**）/ `instruments`（**List\<SdkInstrument\>**）/ concentrationPpb / pointPercents / flowRateLpm / `durationOverrides`（**Map\<SdkDurationKey,Number\>**，稀疏——只放要改的键；键值集=api 枚举，与计划参数时长键白名单同源，未知键枚举层即拒）/ **operator**（必填）/ allowQueue（必须 false）。
+- `SdkTriggerRequest`：`qcType`（**SdkQcType**）/ `instruments`（**List\<SdkInstrument\>**）/ concentrationPpb / pointPercents / flowRateLpm / `durationOverrides`（**Map\<SdkDurationKey,Number\>**，稀疏——只放要改的键；键值集=api 枚举，与计划参数时长键白名单同源，未知键枚举层即拒）/ `zeroResponseManualPpb`（内部 ppb，仅跨度族可设——空=按系统配对规则；非空=触发时不做系统配对、零点漂移来源记 MANUAL；零点类传入即 `INVALID_PARAM`，与计划保存同一校验器口径）/ **operator**（必填）/ allowQueue（必须 false）。
 - `SdkTriggerReply`：accepted / `reason`（**SdkReason**，受理=`ACCEPTED`——受理也显式给 reason，消除 accepted/reason 双通道歧义）/ batchId / recordIds / triggerRequestId / message。
 
 ### 4.3 停止族
@@ -177,12 +177,18 @@ List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter)
 | DTO | 枚举型字段 | String/其余 |
 |---|---|---|
 | `SdkBatchState` | records[] 摘要：`instrument`（SdkInstrument）、`qcType`（SdkQcType）、`statusName`（**SdkExecutionStatus**，英文枚举名替代原中文名串） | batchId、terminal、resultEvaluation |
-| `SdkExecutionResult` | `instrument`、`qcType`、`triggerSource`、`executionStatusName`（SdkExecutionStatus）、`failureReason`（**SdkFailureReason**，null=无结构化原因，普通文案在 resultEvaluation） | 判定标量+三子表快照 |
+| `SdkExecutionResult` | `instrument`、`qcType`、`triggerSource`、`executionStatusName`（SdkExecutionStatus）、`failureReason`（**SdkFailureReason**，null=无结构化原因，普通文案在 resultEvaluation） | 判定标量+三子表快照+跨度漂移溯源（见下） |
 | `SdkRecordDetail` | `instrument`、`qcType`、`triggerSource`、`executionStatusName`（SdkExecutionStatus）、`failureReason`（SdkFailureReason） | 阶段时间线+触发时快照 |
 | `SdkPlanSetting` | `status`（**SdkPlanStatus**）、`scheduleType`（**SdkScheduleType**）、`qcType`（SdkQcType）、`instruments`（List\<SdkInstrument\>） | planName/instrumentName/instrumentNo/gasSource/gasNo（自由文本） |
 | `ResultFilter` | `qcType`、`instrument`、`triggerSource` | begin/end/batchId/triggerRequestId |
 
+`SdkExecutionResult.Judgement`（判定层）的跨度漂移溯源四字段与记录列同语义：`deviceCoefficients`（`List<SdkDeviceCoefficient>`，设备校准系数快照——channel/slopeBefore/interceptBefore/slopeAfter/interceptAfter/reason，原值不修约，未做校准就没有校准后值）、`zeroResponsePpb`（所用零点漂移 ppb）、`driftFormula`（`SPAN_MINUS_ZERO`=已减零点漂移 / `SPAN_ONLY`=未减）、`zeroRecordId`（配对的零点记录 id，人工录入时为 null）；零点漂移来源对应记录列 `PAIRED`（系统配对，带 zeroRecordId）/ `MANUAL`（人工录入，无零点记录）。无快照的存量记录四字段如实为 null（不给空列表冒充「有」）。
+
+`Judgement` 的取值分钟两字段同样直接取记录列、读路径零 JSON 解析：`deviceValueMinute`（`Instant`，判定读数所在的 ADM 分钟均值时标，完成时同事务冻结）、`stabilityOutcome`（`STABLE`=稳定取值 / `TIMEOUT`=超时取值，同稳定度评估轨迹 outcome 词汇）；旧记录两列为 null。`driftFormula` 与 `stabilityOutcome` 取值集虽封闭，仍按 `String` 承载：SDK 面只增不改（换枚举=新增 API 面且破坏既有消费方），词汇与 composer 侧字符串常量同源。
+
 未列字段语义见 api 包 javadoc（真相源）。
+
+**稳定度参数键说明**（§4.2 durationOverrides 七个稳定度键 `stableMaxWaitSeconds`/`stableWindowSize`/`stableThresholdPpb`/`verificationMaxWaitSeconds`/`verificationWindowSize`/`minuteDataPollSeconds`/`minuteDataGraceSeconds`）：取数为 ADM 分钟数据「稳定即停」，qcm 按与执行侧同款规则前置校验（等待下限随条数与宽限算出、条数 ≥2、阈值 >0、宽限 ≥ 查询间隔），违例整单拒绝并逐条给错。
 
 **本版修复注记（仪器词汇域统一）**：历史版本仪器「入参=字母名、出参=存储数字码泄漏」，首个消费方实踩。本版 SDK 面仪器词汇全程 `SdkInstrument`，「枚举↔存储码」互译收在 qcm 装配边界（内部域/DB 列零改动），触发→回执→摘要→结果→明细往返一致；`ResultFilter.instrument` 过滤同步枚举化（转存储码后下 SQL）。
 

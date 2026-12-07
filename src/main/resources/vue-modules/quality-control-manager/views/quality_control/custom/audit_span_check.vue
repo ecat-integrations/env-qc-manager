@@ -42,30 +42,17 @@
           <span class="qc-audit-unit">秒</span>
         </el-form-item>
 
-        <!-- 读取数据次数 -->
-        <el-form-item label="读取数据次数" prop="readDataCount">
+        <!-- 稳定条数：最近多少条分钟值波动低于阈值即判稳定（分钟均值算法自动采样，无逐次读数参数） -->
+        <el-form-item label="稳定条数" prop="stableWindowSize">
           <el-input-number
-            v-model="formData.readDataCount"
-            :min="0"
-            :max="50"
+            v-model="formData.stableWindowSize"
+            :min="2"
             :step="1"
+            :precision="0"
             class="qc-audit-number"
-            @change="validateRange('readDataCount')"
+            @change="validateRange('stableWindowSize')"
           />
-          <span class="qc-audit-unit">次</span>
-        </el-form-item>
-
-        <!-- 读取时间间隔 -->
-        <el-form-item label="读取时间间隔" prop="readDataSpan">
-          <el-input-number
-            v-model="formData.readDataSpan"
-            :min="0"
-            :max="600"
-            :step="1"
-            class="qc-audit-number"
-            @change="validateRange('readDataSpan')"
-          />
-          <span class="qc-audit-unit">秒</span>
+          <span class="qc-audit-unit">条</span>
         </el-form-item>
 
         <!-- 目标流量 -->
@@ -148,23 +135,12 @@
           </div>
         </el-col>
 
-        <!-- 读取数据次数 -->
+        <!-- 稳定条数 -->
         <el-col :xs="24" :sm="12" :md="8">
           <div class="qc-audit-preview-item">
-            <div class="qc-audit-preview-label">读取数据次数</div>
+            <div class="qc-audit-preview-label">稳定条数</div>
             <div class="qc-audit-preview-value">
-              {{ formData.readDataCount }} 次
-              <el-icon class="qc-audit-icon-green"><DataAnalysis /></el-icon>
-            </div>
-          </div>
-        </el-col>
-
-        <!-- 读取时间间隔 -->
-        <el-col :xs="24" :sm="12" :md="8">
-          <div class="qc-audit-preview-item">
-            <div class="qc-audit-preview-label">读取时间间隔</div>
-            <div class="qc-audit-preview-value">
-              {{ formData.readDataSpan }} 秒
+              {{ formData.stableWindowSize }} 条
               <el-icon class="qc-audit-icon-purple"><QuartzWatch /></el-icon>
             </div>
           </div>
@@ -227,7 +203,7 @@
 import { ref, reactive, onMounted, nextTick } from 'vue';
 import { ElMessage, ElLoading } from 'element-plus';
 import {
-  Refresh, Timer, DataAnalysis, QuartzWatch, VideoPlay, Odometer
+  Refresh, Timer, QuartzWatch, VideoPlay, Odometer
 } from '@element-plus/icons-vue';
 import { executeAuditSpanCheck } from '@/api/quality_control/audit_span_check';
 
@@ -235,8 +211,8 @@ import { executeAuditSpanCheck } from '@/api/quality_control/audit_span_check';
 const formData = reactive({
   gas: 'SO2',
   genGasTime: 600,
-  readDataCount: 10,
-  readDataSpan: 5,
+  /** 稳定条数：最近多少条分钟值波动低于阈值即判稳定，与后端 stableWindowSize 缺省一致 */
+  stableWindowSize: 5,
   genGasConc: 0.2,
   /** 与后端 execution_log.params.targetFlowLpm 一致，默认 4 L/min */
   targetFlowLpm: 4,
@@ -271,13 +247,9 @@ const rules = reactive({
     { required: true, message: '请输入气体时间', trigger: 'blur' },
     { type: 'number', min: 0, max: 9600, message: '气体时间范围为 0-9600 秒', trigger: 'change' }
   ],
-  readDataCount: [
-    { required: true, message: '请输入读取数据次数', trigger: 'blur' },
-    { type: 'number', min: 0, max: 1000, message: '读取数据次数范围为 0-50', trigger: 'change' }
-  ],
-  readDataSpan: [
-    { required: true, message: '请输入读取时间间隔', trigger: 'blur' },
-    { type: 'number', min: 0, max: 3600, message: '读取时间间隔范围为 0-600 秒', trigger: 'change' }
+  stableWindowSize: [
+    { required: true, message: '请输入稳定条数', trigger: 'blur' },
+    { type: 'number', min: 2, message: '稳定条数至少为 2 条', trigger: 'change' }
   ],
   genGasConc: [
     { required: true, message: '请输入气体浓度', trigger: 'blur' },

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -76,6 +77,24 @@ public final class JsonUtils {
             return objectMapper.readValue(
                     jsonStr,
                     objectMapper.getTypeFactory().constructMapType(Map.class, keyType, valueType)
+            );
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * 解析 JSON 数组为元素列表（device_coeffs 等 jsonb 数组列的读侧）：与 {@link #parseMap} 同一失败语义
+     * ——空白入参落空列表、畸形 JSON 硬抛。元素内数值按 Jackson 缺省映射（整数 Integer、小数 Double）。
+     */
+    public static <T> List<T> parseList(String jsonStr, Class<T> elementType) {
+        try {
+            if (jsonStr == null || jsonStr.trim().isEmpty()) {
+                return Collections.emptyList();
+            }
+            return objectMapper.readValue(
+                    jsonStr,
+                    objectMapper.getTypeFactory().constructCollectionType(List.class, elementType)
             );
         } catch (JsonProcessingException e) {
             throw new RuntimeException(e);

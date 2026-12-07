@@ -180,7 +180,7 @@ class SdkVocabularyTranslationTest {
                 .qcType(SdkQcType.SPAN_CHECK)
                 .instruments(Collections.singletonList(SdkInstrument.SO2))
                 .concentrationPpb(BigDecimal.valueOf(400))
-                .durationOverrides(Collections.singletonMap(SdkDurationKey.STABLE_TIME_SECONDS, 30))
+                .durationOverrides(Collections.singletonMap(SdkDurationKey.STABLE_MAX_WAIT_SECONDS, 600))
                 .operator(SdkOperator.builder().sourceType(SdkOperatorSource.SDK_LOCAL).name("lims-system").build())
                 .allowQueue(false)
                 .build());
@@ -191,7 +191,7 @@ class SdkVocabularyTranslationTest {
         assertEquals("span_check", req.getQcType());
         assertEquals(Collections.singletonList("SO2"), req.getInstruments());
         Map<String, Object> overrides = req.getDurationOverrides();
-        assertEquals(30, ((Number) overrides.get("stableTimeSeconds")).intValue());
+        assertEquals(600, ((Number) overrides.get("stableMaxWaitSeconds")).intValue());
 
         Map<String, Object> snapshot =
                 com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils.parseMap(
@@ -200,7 +200,7 @@ class SdkVocabularyTranslationTest {
         assertEquals(Collections.singletonList("SO2"), snapshot.get("instruments"));
         @SuppressWarnings("unchecked")
         Map<String, Object> snapshotOverrides = (Map<String, Object>) snapshot.get("durationOverrides");
-        assertEquals(30, ((Number) snapshotOverrides.get("stableTimeSeconds")).intValue());
+        assertEquals(600, ((Number) snapshotOverrides.get("stableMaxWaitSeconds")).intValue());
     }
 
     // ===== 未知值（R4）：译不出抛 IAE 带原值，禁伪造 =====
@@ -273,27 +273,43 @@ class SdkVocabularyTranslationTest {
         assertThrows(IllegalArgumentException.class, () -> SdkDurationKey.valueOf("NOT_A_KEY"));
     }
 
-    /** api 时长键 ↔ 校验器 14 键白名单锁步：键名或值规则任何一侧漂移，本测试即红。 */
+    /** api 非废弃时长键 ↔ 校验器白名单锁步：键名或值规则任何一侧漂移，本测试即红；废弃键由校验器按 deprecated 属性拒收（用例见 PlanParamValidatorTest）。 */
     @Test
     void everyDurationKeyIsAcceptedByTheSharedValidatorWhitelist() {
         PlanParamValidator validator = new PlanParamValidator();
         for (SdkDurationKey key : SdkDurationKey.values()) {
+            if (key.isDeprecated()) {
+                continue;
+            }
             PlanSaveDto dto = new PlanSaveDto();
             dto.setQcType(QualityControlTypeEnum.SPAN_CHECK.getName());
             dto.setInstruments(Collections.singletonList("SO2"));
             dto.setConcentrationPpb(BigDecimal.valueOf(400));
-            dto.setDurationOverrides(Collections.<String, Object>singletonMap(
-                    key.getKey(), isPercentKey(key) ? Arrays.asList(0f, 1f) : 1));
+            dto.setDurationOverrides(Collections.<String, Object>singletonMap(key.getKey(), singleKeyValidValue(key)));
 
             List<String> errors = validator.validateExecutionParams(dto);
 
             assertTrue(errors.isEmpty(), "时长键 " + key + "（内部键 " + key.getKey() + "）未通过校验器: " + errors);
         }
-        assertEquals(14, SdkDurationKey.values().length);
+        assertEquals(21, SdkDurationKey.values().length);
     }
 
-    private static boolean isPercentKey(SdkDurationKey key) {
-        return key == SdkDurationKey.MULTI_POINT_PERCENTS || key == SdkDurationKey.ACCURACY_POINT_PERCENTS;
+    /**
+     * 单键锁步取值：稳定度键取各自合法值（组合规则按「覆盖值否则默认」整组判，
+     * 单键置 1 会被下限检查误伤——这里测的是「键在白名单」，不是规则边界）。
+     */
+    private static Object singleKeyValidValue(SdkDurationKey key) {
+        switch (key) {
+            case STABLE_MAX_WAIT_SECONDS:       return 1280;
+            case STABLE_WINDOW_SIZE:            return 5;
+            case VERIFICATION_MAX_WAIT_SECONDS: return 300;
+            case VERIFICATION_WINDOW_SIZE:      return 2;
+            case MINUTE_DATA_POLL_SECONDS:      return 5;
+            case MINUTE_DATA_GRACE_SECONDS:     return 60;
+            case MULTI_POINT_PERCENTS:
+            case ACCURACY_POINT_PERCENTS:       return Arrays.asList(0f, 1f);
+            default:                            return 1;
+        }
     }
 
     // ===== 双枚举锁步：api 词汇域与内部枚举同步扩充，翻译层才可能译得出 =====
@@ -318,6 +334,14 @@ class SdkVocabularyTranslationTest {
             out.add(e.name());
         }
         return out;
+    }
+
+    /** 新增只检查类型同名互译：SDK 名经 QualityControlTypeEnum.valueOf 同名翻译拿落库码，装配边界译码依赖这条链。 */
+    @Test
+    void checkOnlyTypesTranslateByNameToStoredCode() {
+        assertEquals("8", QualityControlTypeEnum.valueOf(SdkQcType.ZERO_CHECK_ONLY.name()).getCode());
+        assertEquals("9", QualityControlTypeEnum.valueOf(SdkQcType.SPAN_CHECK_ONLY.name()).getCode());
+        assertEquals("10", QualityControlTypeEnum.valueOf(SdkQcType.MULTI_ZERO_CHECK_ONLY.name()).getCode());
     }
 
     // ===== PM2_5 特例：内部展示名带点（PM2.5），翻译必须按常量名而非展示名往返 =====

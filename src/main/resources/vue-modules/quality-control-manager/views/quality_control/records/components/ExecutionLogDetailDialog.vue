@@ -68,6 +68,37 @@
               <span :class="{ 'result-value-list': item.isList }">{{ item.text }}</span>
             </el-descriptions-item>
           </el-descriptions>
+          <!-- 取数稳定度评估轨迹（稳定即停的每分钟判稳过程）：评估分钟/窗口值/波动P/是否稳定；
+               窗口值与波动P经后端详情读出统一修约，前端不加工位数 -->
+          <template v-if="stabilityTraceRows.length">
+            <h5>稳定度评估轨迹</h5>
+            <el-table :data="stabilityTraceRows" border stripe size="small" class="result-table">
+              <el-table-column label="评估分钟" prop="atMinute" align="center" min-width="170" />
+              <el-table-column label="窗口值" prop="windowValues" align="center" min-width="220" />
+              <el-table-column label="波动 P" prop="p" align="center" min-width="100" />
+              <el-table-column label="是否稳定" prop="stable" align="center" min-width="90" />
+            </el-table>
+          </template>
+          <!-- 设备校准系数小表（零点/跨度族）：分析仪自身校准系数快照，校准后未发生显示「无」；
+               值经后端详情读出统一修约，前端不加工位数 -->
+          <template v-if="DEVICE_COEFF_TYPES.includes(qcTypeKey) && deviceCoeffRows.length">
+            <h5>设备校准系数</h5>
+            <el-table :data="deviceCoeffRows" border stripe size="small" class="result-table">
+              <el-table-column label="通道" prop="channel" align="center" min-width="80" />
+              <el-table-column label="校准前斜率" align="center" min-width="110">
+                <template #default="scope">{{ formatCoeffCell(scope.row.slopeBefore) }}</template>
+              </el-table-column>
+              <el-table-column label="校准前截距" align="center" min-width="110">
+                <template #default="scope">{{ formatCoeffCell(scope.row.interceptBefore) }}</template>
+              </el-table-column>
+              <el-table-column label="校准后斜率" align="center" min-width="110">
+                <template #default="scope">{{ formatCoeffCell(scope.row.slopeAfter) }}</template>
+              </el-table-column>
+              <el-table-column label="校准后截距" align="center" min-width="110">
+                <template #default="scope">{{ formatCoeffCell(scope.row.interceptAfter) }}</template>
+              </el-table-column>
+            </el-table>
+          </template>
         </template>
         <template v-else-if="statusMapHasDisplayableFields">
           <el-descriptions :column="1" size="small" border class="result-status-map">
@@ -237,17 +268,20 @@ const executionDetailGasSymbol = ref('');
  * qcm_record.quality_control_type 行级列存数字码——两态都要能翻，任何位置不得露出英文原始值。
  */
 const QC_TYPE_TEXTS = {
-  zero_check: '零点检查',
-  span_check: '跨度检查',
+  zero_check: '零点检查及校准',
+  zero_check_only: '零点检查',
+  span_check: '跨度检查及校准',
+  span_check_only: '跨度检查',
   multi_check: '多点检查',
   precision_check: '精密度检查',
   accuracy_check: '准确度检查',
   conversion_check: '转换率检查',
   audit_span_check: '人工核查',
-  multi_zero_check: '多仪器零点质控'
+  multi_zero_check: '多仪器零点检查及校准',
+  multi_zero_check_only: '多仪器零点检查'
 };
 
-/** 行级数字码 → 英文名（对齐后端 QualityControlTypeEnum 的 code/name 次序） */
+/** 行级数字码 → 英文名（对齐后端 QualityControlTypeEnum 的 code/name 次序；多仪器只检查的码 10 不落记录列，不入表） */
 const QC_TYPE_CODE_TO_KEY = {
   0: 'zero_check',
   1: 'span_check',
@@ -256,7 +290,9 @@ const QC_TYPE_CODE_TO_KEY = {
   4: 'accuracy_check',
   5: 'conversion_check',
   6: 'audit_span_check',
-  7: 'multi_zero_check'
+  7: 'multi_zero_check',
+  8: 'zero_check_only',
+  9: 'span_check_only'
 };
 
 /** 任务类型（qcm_record.task_type 存数字码）：0 计划调度 / 1 手动 / 2 现场 / 3 远程（SDK） */
@@ -300,10 +336,33 @@ const PARAM_LABELS = {
   readDataCount: '采样次数',
   sampleIntervalSeconds: '采样间隔',
   readDataSpan: '采样间隔',
+  // 瞬时采样两个废弃键的标签仅供存量记录任务参数可读（新计划已不产生）
+  verificationStableTimeSeconds: '核查稳定时间',
+  verificationSampleCount: '核查采样次数',
+  // 稳定即停七键（取数改为 ADM 分钟数据稳定即停后的计划参数段）
+  stableMaxWaitSeconds: '取数最长等待',
+  stableWindowSize: '稳定条数',
+  stableThresholdPpb: '稳定度阈值',
+  minuteDataPollSeconds: '分钟数据查询间隔',
+  minuteDataGraceSeconds: '分钟数据就绪宽限',
+  verificationMaxWaitSeconds: '复测最长等待',
+  verificationWindowSize: '复测稳定条数',
+  // 其余活跃时长键（存量计划 execution_log.params 可携带，未登记即不展示）
+  commandDelaySeconds: '命令延迟',
+  calibrationTimeSeconds: '校准时间',
+  zeroGasOpenDelaySeconds: '零气开阀延迟',
+  precisionRounds: '精密度轮数',
+  conversionRounds: '转换效率轮数',
+  gptTimeSeconds: 'GPT 时长',
   recoveryDelaySeconds: '恢复等待',
   multiPointPercents: '校准点位（量程百分比）',
   accuracyPointPercents: '核查点位（量程百分比）',
   stdGasInPortName: '标气入口（跨度口/采样口）',
+  // 跨度漂移溯源四键（execution_log.params，仅跨度族有值时落）：溯源事实对用户可见的承载标签
+  zeroRecordId: '配对零点记录 ID',
+  zeroResponsePpb: '零点漂移（ppb）',
+  zeroResponseMinute: '零点漂移取值分钟',
+  zeroResponseSource: '零点漂移来源',
   deviceId: '设备ID'
 };
 const PARAM_DISPLAY_ORDER = Object.keys(PARAM_LABELS);
@@ -373,7 +432,9 @@ const resultDisplayNames = {
 /** 同一键在不同质控类型下的业务含义不同（composer 判定语义），按类型特化命名 */
 const RESULT_LABEL_OVERRIDES = {
   zero_check: { resultValue: '零点漂移' },
+  zero_check_only: { resultValue: '零点漂移' },
   span_check: { resultValue: '跨度漂移' },
+  span_check_only: { resultValue: '跨度漂移' },
   audit_span_check: { resultValue: '跨度漂移' }
 };
 
@@ -389,7 +450,9 @@ const RESULT_ORDER_CHECK_LIKE = [
  */
 const RESULT_FIELD_ORDER = {
   zero_check: RESULT_ORDER_CHECK_LIKE,
+  zero_check_only: RESULT_ORDER_CHECK_LIKE,
   span_check: RESULT_ORDER_CHECK_LIKE,
+  span_check_only: RESULT_ORDER_CHECK_LIKE,
   audit_span_check: RESULT_ORDER_CHECK_LIKE,
   multi_check: [
     'slope', 'intercept', 'correlation', 'check_a_range', 'check_r_min', 'check_b_scope',
@@ -406,6 +469,36 @@ const RESULT_FIELD_ORDER = {
     'efficiency', 'origNoAvg', 'origNoxAvg', 'remNoAvg', 'remNoxAvg',
     'origNoDatas', 'origNoxDatas', 'remNoDatas', 'remNoxDatas', 'isPass'
   ]
+};
+
+/** 设备校准系数小表适用类型：零点/跨度及各自只检查（audit_span_check 人工核查与 multi 零点无单设备系数快照） */
+const DEVICE_COEFF_TYPES = ['zero_check', 'zero_check_only', 'span_check', 'span_check_only'];
+
+/** 跨度漂移公式翻译（记录列 driftFormula 完成时冻结；闭域外值原样回显让词汇漂移可见） */
+const DRIFT_FORMULA_TEXTS = {
+  SPAN_MINUS_ZERO: '减零点漂移',
+  SPAN_ONLY: '不减零点'
+};
+
+/** 零点漂移来源翻译（记录列 zeroResponseSource：系统配对/人工录入；闭域外值原样回显） */
+const ZERO_RESPONSE_SOURCE_TEXTS = {
+  PAIRED: '系统配对',
+  MANUAL: '人工录入'
+};
+
+/** 稳定结论翻译（记录列 stabilityOutcome 完成时冻结：稳定即停命中/超时取末值；闭域外值原样回显让词汇漂移可见） */
+const STABILITY_OUTCOME_TEXTS = {
+  STABLE: '稳定取值',
+  TIMEOUT: '超时取值'
+};
+
+/** 读数序列 → 取值分钟序列的同位兄弟键（execution_log.result 内等长对齐；无兄弟键的存量记录不渲染分钟行） */
+const RESULT_SEQUENCE_MINUTE_KEYS = {
+  deviceValues: 'deviceValueMinutes',
+  origNoDatas: 'origNoMinutes',
+  origNoxDatas: 'origNoxMinutes',
+  remNoDatas: 'remNoMinutes',
+  remNoxDatas: 'remNoxMinutes'
 };
 
 function recordFieldsAsExecutionParams(r) {
@@ -541,6 +634,22 @@ const missingDeviceNotes = computed(() => {
   return md.map((name) => MISSING_DEVICE_NOTES[String(name)] || `缺失设备未识别：${name}`);
 });
 
+/** 设备校准系数行（记录列 device_coeffs JSON 数组，后端详情读出已按统一 3 位修约）：
+ * 无快照（存量记录）不渲染小表；解析失败沿 parseExecutionLog 同款只记错误不中断详情弹窗。 */
+const deviceCoeffRows = computed(() => {
+  const raw = row.value?.deviceCoeffs;
+  if (raw == null || !String(raw).trim()) {
+    return [];
+  }
+  try {
+    const rows = JSON.parse(String(raw));
+    return Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    console.error('解析设备校准系数失败:', error);
+    return [];
+  }
+});
+
 /** 概要「是否通过」：优先结构化 result.isPass，其次 statusMap，最后行级旧列 */
 const summaryPassText = computed(() => {
   const r = parsedExecutionLog.value?.result;
@@ -609,6 +718,19 @@ const resultItems = computed(() => {
   const push = (key, label, text, isList) => {
     used.add(key);
     items.push({ key, label, text, isList: !!isList });
+    // 读数序列旁按同下标给取值分钟行（等长对齐的兄弟键；序列缺失或无分钟键的存量记录不渲染）
+    const minuteKey = RESULT_SEQUENCE_MINUTE_KEYS[key];
+    if (isList && minuteKey && Array.isArray(r[minuteKey]) && !used.has(minuteKey)) {
+      used.add(minuteKey);
+      items.push({
+        key: minuteKey,
+        label: `${label}（取值分钟）`,
+        text: r[minuteKey].length
+          ? r[minuteKey].map(v => (v == null || v === '' ? '—' : String(v))).join('、')
+          : '空',
+        isList: true
+      });
+    }
   };
   for (const key of RESULT_FIELD_ORDER[type] || []) {
     if (key === 'check_a_range') {
@@ -639,6 +761,23 @@ const resultItems = computed(() => {
     }
     push(key, resultDisplayNames[key], formatResultValue(r[key], key, type), Array.isArray(r[key]));
   }
+  // 跨度漂移溯源两行（记录列完成时冻结快照，存量记录无此事实不渲染）：取记录列而非 result 内副本——
+  // 记录列经后端详情读出统一修约，result 内副本无修约，两处同显会出现口径分叉
+  if (row.value && row.value.driftFormula) {
+    const formula = String(row.value.driftFormula);
+    push('driftFormula', '漂移公式', DRIFT_FORMULA_TEXTS[formula] || formula, false);
+  }
+  if (row.value && row.value.zeroResponsePpb != null) {
+    push('zeroResponsePpb', '所减零点漂移', formatDriftResponsePpb(row.value.zeroResponsePpb), false);
+  }
+  // 取值分钟/稳定结论（记录列完成时同事务冻结，存量记录两列为 null 不渲染；分钟串原样展示，前端不做换算）
+  if (row.value && row.value.deviceValueMinute) {
+    push('deviceValueMinute', '取值分钟', String(row.value.deviceValueMinute), false);
+  }
+  if (row.value && row.value.stabilityOutcome) {
+    const outcome = String(row.value.stabilityOutcome);
+    push('stabilityOutcome', '稳定结论', STABILITY_OUTCOME_TEXTS[outcome] || outcome, false);
+  }
   // 结果说明/错误信息（statusMap）非空时并入结果区，避免只看指标错过失败原因
   const sm = parsedExecutionLog.value?.statusMap;
   if (sm && typeof sm === 'object') {
@@ -650,6 +789,25 @@ const resultItems = computed(() => {
     }
   }
   return items;
+});
+
+/** 取数稳定度评估轨迹行（execution_log.result.deviceStability.evaluations，每分钟判稳过程；
+ *  窗口值/波动 P 后端读出已统一修约，前端不加工位数直接显示下发值）：无轨迹（存量记录）不渲染表 */
+const stabilityTraceRows = computed(() => {
+  const r = parsedExecutionLog.value?.result;
+  const evaluations = r && !Array.isArray(r) && r.deviceStability && Array.isArray(r.deviceStability.evaluations)
+    ? r.deviceStability.evaluations
+    : [];
+  return evaluations
+    .filter(e => e && typeof e === 'object')
+    .map(e => ({
+      atMinute: e.atMinute != null ? String(e.atMinute) : '—',
+      windowValues: Array.isArray(e.windowValues) && e.windowValues.length
+        ? e.windowValues.map(v => (typeof v === 'number' ? numText(v) : String(v))).join('、')
+        : '—',
+      p: typeof e.p === 'number' ? numText(e.p) : '—',
+      stable: e.stable === true ? '稳定' : (e.stable === false ? '未稳定' : '—')
+    }));
 });
 
 /** 旧版扁平 execution_log（指标散在根级、无 params/result 结构）：按结果口径展示根级指标键 */
@@ -747,25 +905,13 @@ function toNumber(value) {
   return Number.isNaN(n) ? null : n;
 }
 
-/** 数值文本：整数不带小数、小数最多 2 位并去尾零（400.0 → 400；96.125 → 96.13） */
+/** 数值文本：详情接口数值已由后端按统一 3 位（相关系数 4 位）修约，这里只去尾零展示（400.0 → 400；23.785 → 23.785），不写死位数 */
 function numText(value) {
   const n = toNumber(value);
   if (n === null) {
     return String(value);
   }
-  if (Number.isInteger(n)) {
-    return String(n);
-  }
-  return String(Number(n.toFixed(2)));
-}
-
-/** 相关系数等高精度值：最多 4 位小数（0.9995 若按 2 位会截成 1） */
-function preciseNumText(value) {
-  const n = toNumber(value);
-  if (n === null) {
-    return String(value);
-  }
-  return String(Number(n.toFixed(4)));
+  return String(Number(n));
 }
 
 /** 漂移类带方向符：正值显式 +，负值自带 -（+2.5% / -96.13%） */
@@ -802,6 +948,28 @@ function formatStdGasConcPpb(value) {
     return String(value);
   }
   return n === 0 ? '0 ppb（零气）' : `${numText(n)} ppb`;
+}
+
+/** 系数单元格（设备校准系数小表）：null=校准后未发生渲染「无」；后端详情读出已统一修约，
+ * 这里只去尾零展示（沿 numText 口径），不加工位数 */
+function formatCoeffCell(value) {
+  if (value === null || value === undefined) {
+    return '无';
+  }
+  const n = toNumber(value);
+  return n === null ? String(value) : numText(n);
+}
+
+/** 所减零点漂移（结果区）：存储恒 ppb，CO 仪器以 ppm 计展示（÷1000 直出）；
+ * 前端不做任何舍入不加位数（修约只在后端，Math.round 截断会把小漂移抹成假零）；
+ * 气种解析不出按存储口径 ppb 展示，不猜单位 */
+function formatDriftResponsePpb(value) {
+  const n = toNumber(value);
+  if (n === null) {
+    return String(value);
+  }
+  const asPpm = executionDetailGasSymbol.value === 'CO';
+  return `${numText(asPpm ? n / 1000 : n)} ${asPpm ? 'ppm' : 'ppb'}`;
 }
 
 /**
@@ -917,11 +1085,30 @@ function formatParamValue(value, key) {
     case 'sampleCount':
     case 'readDataCount':
       return `${numText(value)} 次`;
+    case 'stableMaxWaitSeconds':
+    case 'verificationMaxWaitSeconds':
+    case 'minuteDataPollSeconds':
+    case 'minuteDataGraceSeconds':
+    case 'commandDelaySeconds':
+    case 'calibrationTimeSeconds':
+    case 'zeroGasOpenDelaySeconds':
+    case 'gptTimeSeconds':
+      return `${numText(value)} 秒`;
+    case 'stableWindowSize':
+    case 'verificationWindowSize':
+      return `${numText(value)} 条`;
+    case 'stableThresholdPpb':
+      return `${numText(value)} ppb`;
+    case 'precisionRounds':
+    case 'conversionRounds':
+      return `${numText(value)} 轮`;
     case 'multiPointPercents':
     case 'accuracyPointPercents':
       return formatPercentList(value);
     case 'stdGasInPortName':
       return STD_GAS_PORT_TEXTS[value] || String(value);
+    case 'zeroResponseSource':
+      return ZERO_RESPONSE_SOURCE_TEXTS[String(value)] || String(value);
     default:
       return scalarText(value);
   }
@@ -947,21 +1134,21 @@ function formatResultValue(value, key, type = qcTypeKey.value) {
     case 'isException':
       return (value === true || value === 'true') ? '是' : '否';
     case 'resultValue':
-      // 判定指标单位随类型：零点为 ppb 绝对量，跨度/人工核查为相对漂移 %
-      if (type === 'zero_check' || type === 'multi_zero_check') {
+      // 判定指标单位随类型：零点族为 ppb 绝对量，跨度族/人工核查为相对漂移 %
+      if (type === 'zero_check' || type === 'zero_check_only' || type === 'multi_zero_check') {
         return `${signedNumText(value)} ppb`;
       }
-      if (type === 'span_check' || type === 'audit_span_check') {
+      if (type === 'span_check' || type === 'span_check_only' || type === 'audit_span_check') {
         return `${signedNumText(value)}%`;
       }
       return signedNumText(value);
     case 'checkPassLimit':
     case 'checkCalibLimit':
       // 限值按绝对区间展示（用户决策②）：判据是 |drift| ≤ limit 的对称区间
-      if (type === 'zero_check' || type === 'multi_zero_check') {
+      if (type === 'zero_check' || type === 'zero_check_only' || type === 'multi_zero_check') {
         return formatPpbLimitRange(value);
       }
-      if (type === 'span_check' || type === 'audit_span_check') {
+      if (type === 'span_check' || type === 'span_check_only' || type === 'audit_span_check') {
         return formatPercentLimitRange(value);
       }
       return numText(value);
@@ -982,7 +1169,7 @@ function formatResultValue(value, key, type = qcTypeKey.value) {
     case 'slope':
       return numText(value);
     case 'correlation':
-      return preciseNumText(value);
+      return numText(value);
     case 'relativeError':
       return `${signedNumText(value)}%`;
     case 'precision':
@@ -991,7 +1178,7 @@ function formatResultValue(value, key, type = qcTypeKey.value) {
     case 'checkRsd20Max':
       return `≤ ${numText(value)}%`;
     case 'check_r_min':
-      return `≥ ${preciseNumText(value)}`;
+      return `≥ ${numText(value)}`;
     case 'check_b_scope':
       // 截距限值：|b| ≤ 满量程 1%，存的是正数上界，按对称区间展示
       return formatPpbLimitRange(value);

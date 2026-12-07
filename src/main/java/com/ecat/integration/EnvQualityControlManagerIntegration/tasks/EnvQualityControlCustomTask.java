@@ -10,6 +10,8 @@ import com.ecat.core.Utils.DynamicConfig.StringEnumValidator;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorResultBase;
 import com.ecat.integration.EnvCalibrationComposerIntegration.AuditCheckResult;
 import com.ecat.integration.EnvCalibrationComposerIntegration.AuditCheckResultItem;
+import com.ecat.integration.EnvCalibrationComposerIntegration.StabilityTrace;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDurationKey;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcResultFormatter;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.BatchResult;
@@ -79,8 +81,7 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
                 .add(new ConfigItem<>("qualityControlType", String.class, false, null, new StringEnumValidator(validQualityControlTypeValues)))
                 .add(new ConfigItem<>("gas", String.class, true, null, new StringEnumValidator(validParameterValues)))
                 .add(new ConfigItem<>("genGasTime", Integer.class, true, null ))
-                .add(new ConfigItem<>("readDataCount", Integer.class, true, null ))
-                .add(new ConfigItem<>("readDataSpan", Integer.class, true, null ))
+                .add(new ConfigItem<>("stableWindowSize", Integer.class, false, DEFAULT_STABLE_WINDOW_SIZE))
                 .add(new ConfigItem<>("genGasConc", Float.class, true, null ))
                 .add(new ConfigItem<>("stdGasInPortName", String.class, false, null, new StringEnumValidator(validStdGasInPortNameValues)))
                 .add(new ConfigItem<>("targetFlowLpm", Double.class, false, FlowDefaults.DEFAULT_TARGET_FLOW_LPM));
@@ -101,10 +102,20 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
         List<Map<String, Object>> resultContentList = new ArrayList<>();
         if (result != null && !result.isException()) {
             List<AuditCheckResultItem> deviceValues = ((AuditCheckResult) result).getDeviceValues();
-            for (AuditCheckResultItem item : deviceValues) {
+            // 判定轨迹与核查读数按条对齐（composer 侧一次核查恰一条）；NO_DATA 路径 stabilities
+            // 为空列表（未取数无轨迹可留），该项不落 stability 键，不落 null 占位
+            List<StabilityTrace> stabilities = ((AuditCheckResult) result).getStabilities();
+            for (int i = 0; i < deviceValues.size(); i++) {
+                AuditCheckResultItem item = deviceValues.get(i);
                 Map<String, Object> resultContentItem = new LinkedHashMap<>();
                 resultContentItem.put("checkData", item.getCheckData());
                 resultContentItem.put("checkTime", item.getCheckTime().format(formatter));
+                if (i < stabilities.size()) {
+                    Map<String, Object> stabilityLog = StabilityTraceLog.toLogMap(stabilities.get(i));
+                    if (stabilityLog != null) {
+                        resultContentItem.put("stability", stabilityLog);
+                    }
+                }
                 resultContentList.add(resultContentItem);
             }
         }
@@ -165,10 +176,27 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
         return constructResult(core, params, stub, qualityControlTypeCode, qcRecordId);
     }
 
+    /** 人工核查稳定条数缺省（页面与旧 quartz 调度都可不传）：ConfigItem 默认与执行回退共用一常量——
+     * 两处各写字面量会静默漂移成「校验认一套、执行认一套」。 */
+    static final int DEFAULT_STABLE_WINDOW_SIZE = 5;
+
+    /** 人工核查两键 → 统一时长词汇映射（单点定义防两处漂移）：REST 触发前的共享校验器预检
+     * （service.impl 包）与任务执行侧用同一映射——genGasTime → stableMaxWaitSeconds（取数环节
+     * 最长等待，秒）、stableWindowSize → 稳定条数。键词汇经 {@link SdkDurationKey}，与 composer
+     * flowParams 契约同源。 */
+    public static Map<String, Object> durationOverridesOf(int genGasTime, int stableWindowSize) {
+        Map<String, Object> durationOverrides = new LinkedHashMap<>();
+        durationOverrides.put(SdkDurationKey.STABLE_MAX_WAIT_SECONDS.getKey(), genGasTime);
+        durationOverrides.put(SdkDurationKey.STABLE_WINDOW_SIZE.getKey(), stableWindowSize);
+        return durationOverrides;
+    }
+
     /**
      * 薄适配层：人工核查页面/调度参数 → 统一触发编排器（G-STRUCT-1）。
-     * 参数解析沿用旧契约（gas/genGasTime/readDataCount/readDataSpan/genGasConc/stdGasInPortName/targetFlowLpm）；
-     * 时长参数映射进 durationOverrides（key 沿用 composer flowParams 契约），浓度换算 ppb=ppm×1000。
+     * <p>时长映射进 durationOverrides（见 {@link #durationOverridesOf}）：
+     * 分钟均值算法下采样自动进行，旧采样键 readDataCount/readDataSpan 无语义、不再读取——
+     * 存量 quartz 任务经 ruoyi 适配器仍会多传这两键，core 配置校验只校验已定义项，多余键被忽略。</p>
+     * <p>浓度换算 ppb=ppm×1000。</p>
      */
     @Override
     protected void executeImpl(Map<String, Object> parameters) {
@@ -179,8 +207,8 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
 
             String gas = (String) parameters.get("gas");
             int genGasTime = (int) parameters.get("genGasTime");
-            int readDataCount = (int) parameters.get("readDataCount");
-            int readDataSpan = (int) parameters.get("readDataSpan");
+            int stableWindowSize = parameters.get("stableWindowSize") instanceof Number
+                    ? ((Number) parameters.get("stableWindowSize")).intValue() : DEFAULT_STABLE_WINDOW_SIZE;
             float genGasConc = (float) parameters.get("genGasConc");
             String stdGasInPortName = normalizeStdGasInPort((String) parameters.get("stdGasInPortName"));
             parameters.put("stdGasInPortName", stdGasInPortName);
@@ -204,10 +232,7 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
             String triggerUser = user instanceof String && !((String) user).trim().isEmpty()
                     ? (String) user : "system";
 
-            Map<String, Object> durationOverrides = new LinkedHashMap<>();
-            durationOverrides.put("stableTimeSeconds", genGasTime);
-            durationOverrides.put("sampleCount", readDataCount);
-            durationOverrides.put("sampleIntervalSeconds", readDataSpan);
+            Map<String, Object> durationOverrides = durationOverridesOf(genGasTime, stableWindowSize);
 
             QcExecutionRequest request = QcExecutionRequest.builder()
                     .qcType(qualityControlType)

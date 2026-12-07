@@ -10,6 +10,9 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
+import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport;
+import java.math.BigDecimal;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,11 +20,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -349,6 +354,71 @@ class ReportGeneratorTest {
         assertNotNull(reports);
         // 零跨会聚合成一个报告
         assertEquals(1, reports.size());
+    }
+
+    @Test
+    void checkOnlyZeroAndSpan_sameDay_pairIntoOneZeroSpanReport() {
+        // 只检查零点（码 8）与只检查跨度（码 9）同日同参数，应与检查及校准记录一样配成一张零跨报告
+        List<QcmRecord> mockRecords = new ArrayList<>();
+        mockRecords.add(createMockQualityControlRecord("8", "1"));  // ZERO_CHECK_ONLY, SO2
+        mockRecords.add(createMockQualityControlRecord("9", "1"));  // SPAN_CHECK_ONLY, SO2
+
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(mockRecords);
+
+        setupMockDevices();
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+
+        assertNotNull(reports);
+        assertEquals(1, reports.size());
+        assertEquals("ReportD2", reports.get(0).getComponent());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dailyReport_resolvesPairedZeroById_andDelegatesPreviewLookup() {
+        // 当日列表只有跨度记录（zeroRecordId=77）：配对零点须按 id 查库取回，零点行时间来自 77 号记录，
+        // 不按 id 解析就只会落成单边跨度报告，当日列表里没有零点行可替
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.MILLISECOND, 0);
+
+        QcmRecord span = createMockQualityControlRecord("1", "1");
+        span.setId(50L);
+        span.setZeroRecordId(77L);
+        span.setDriftFormula("SPAN_MINUS_ZERO");
+        span.setZeroResponseSource("PAIRED");
+        // SPAN_MINUS_ZERO 完成时五列成组冻结、必带零点漂移快照：夹具按有效记录状态补齐
+        //（配对零点未校准，快照=其检查读数 deviceValue 394.0）
+        span.setZeroResponsePpb(new BigDecimal("394.0"));
+        cal.set(2025, Calendar.JANUARY, 1, 8, 0, 0);
+        span.setStartTime(cal.toInstant());
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(new ArrayList<>(Collections.singletonList(span)));
+
+        QcmRecord pairedZero = createMockQualityControlRecord("0", "1");
+        pairedZero.setId(77L);
+        cal.set(2025, Calendar.JANUARY, 1, 1, 0, 0);
+        pairedZero.setStartTime(cal.toInstant());
+        when(mockQualityControlRecordsService.selectQcmRecordById(77L)).thenReturn(pairedZero);
+
+        setupMockDevices();
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+
+        verify(mockQualityControlRecordsService).selectQcmRecordById(77L);
+        // 报告实体 report_type 落库码是枚举 code（零跨="1"），"zero_span" 是枚举 name，两者不是一回事
+        List<QcmReport> zeroSpanReports = reports.stream()
+                .filter(r -> ReportTypeEnum.ZERO_SPAN.getCode().equals(r.getReportType()))
+                .collect(Collectors.toList());
+        assertEquals(1, zeroSpanReports.size());
+        // 产出物逐行断言：零点行时间 = 77 号记录的开始时间，跨度行时间 = 跨度记录自身
+        List<Map<String, Object>> points =
+                (List<Map<String, Object>>) zeroSpanReports.get(0).getReportData().get("calibration_points");
+        assertEquals(ReportFormatSupport.fmtReportTime(pairedZero.getStartTime()), points.get(0).get("start_time"));
+        assertEquals(ReportFormatSupport.fmtReportTime(span.getStartTime()), points.get(1).get("start_time"));
     }
 
     // ==================== 辅助方法 ====================

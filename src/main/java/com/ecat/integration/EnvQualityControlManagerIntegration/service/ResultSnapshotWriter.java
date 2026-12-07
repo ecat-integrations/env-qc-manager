@@ -8,6 +8,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecord
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPhaseMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.LogicDeviceReportSupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.core.Device.DeviceBase;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -79,13 +81,17 @@ public class ResultSnapshotWriter {
      * @param terminalActor         终态归属操作者：停止行传 displayOperator（行内留痕矩阵 §7，
      *                               防止冻结晚于通用 update 把停止者覆写回系统账号）；普通完成行传 null
      *                               → 维持 SNAPSHOT_ACTOR 既有惯例
+     * @param spanZero              跨度漂移五列快照（零点溯源 + 判定公式）：仅产生判定事实的跨度行
+     *                               由编排器装配传入；null（失败/被停/非跨度族/未配对）= 五列成组不动
+     *                               （updateResultSnapshot 无条件 SET，行默认 null 即落 NULL），不 0 化
      */
     @Transactional
     public void freezeResultSnapshot(long recordId, String executorTypeClassName,
                                      Map<String, Object> judgementMap, List<PhaseSnapshot> phases,
                                      List<KeyParamSnapshot> keyParams,
                                      Instant samplingStart, Instant samplingEnd,
-                                     long flowStartEpochMillis, String gasCode, String terminalActor) {
+                                     long flowStartEpochMillis, String gasCode, String terminalActor,
+                                     SpanZeroSnapshot spanZero) {
         QcmRecord row = new QcmRecord();
         row.setId(recordId);
         row.setStandardValue(decimalOrNull(judgementMap, "stdValue"));
@@ -97,6 +103,10 @@ public class ResultSnapshotWriter {
         row.setSlope(decimalOrNull(judgementMap, "slope"));
         row.setIntercept(decimalOrNull(judgementMap, "intercept"));
         row.setCorrelation(decimalOrNull(judgementMap, "correlation"));
+        // 分钟均值读数的取值分钟与稳定结论随判定值同事务冻结：只认判定事实，
+        // 缺失如实 NULL，坏值硬抛坏行可见
+        row.setDeviceValueMinute(deviceValueMinuteOrNull(judgementMap));
+        row.setStabilityOutcome(stabilityOutcomeOrNull(judgementMap));
         row.setSamplingStartTime(samplingStart);
         row.setSamplingEndTime(samplingEnd);
         // 仪器识别+满量程完成时冻结（§4.0 快照原则收尾；读一次设备后落列，读路径零关联）
@@ -108,6 +118,17 @@ public class ResultSnapshotWriter {
             row.setInstrumentNo(analyzer.getSn());
         }
         row.setFullScale(fullScaleDecimalFor(gasCode));
+
+        // 跨度漂移五列成组：spanZero=null 时五列不动（严格模式「没有」如实 null，不 0 化冒充）
+        if (spanZero != null) {
+            row.setZeroRecordId(spanZero.getZeroRecordId());
+            row.setZeroResponsePpb(spanZero.getZeroResponsePpb());
+            row.setZeroResponseMinute(spanZero.getZeroResponseMinute());
+            row.setZeroResponseSource(spanZero.getZeroResponseSource());
+            row.setDriftFormula(spanZero.getDriftFormula());
+        }
+        // 设备系数快照原值落 jsonb（斜率/截距不修约、不加单位；展示面修约归报告侧）
+        row.setDeviceCoeffs(jsonOrNull(judgementMap, "deviceCoefficients"));
 
         // gas 四列（来源/编号/浓度/单位）不在完成冻结职责内：一本账（2026-09-18 定案）受理时
         // 已定格入行，此处读写只会用冻结时刻的新值/NULL 覆写受理定格值（updateResultSnapshot 同步剔列）
@@ -177,6 +198,43 @@ public class ResultSnapshotWriter {
         return v == null ? null : toBigDecimal(v, key);
     }
 
+    /**
+     * 判定键 deviceValueMinute（ISO-8601 时刻串）→ timestamptz 列：缺失如实 null（存量形态
+     * 无此键）；不可解析=数据损坏，硬抛不猜（与 {@link #toBigDecimal} 同纪律）。
+     */
+    private static Instant deviceValueMinuteOrNull(Map<String, Object> judgementMap) {
+        Object v = judgementMap != null ? judgementMap.get("deviceValueMinute") : null;
+        if (v == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(String.valueOf(v));
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("判定键 deviceValueMinute 非合法时刻: " + v, e);
+        }
+    }
+
+    /**
+     * 稳定结论 → stability_outcome 列：取判定键 deviceStability（Map）的 outcome，只认
+     * STABLE/TIMEOUT 两值（完成时刻冻结的闭域词汇）；轨迹缺失如实 null；其它取值=词汇漂移，
+     * 硬抛坏行可见。
+     */
+    private static String stabilityOutcomeOrNull(Map<String, Object> judgementMap) {
+        Object traceObj = judgementMap != null ? judgementMap.get("deviceStability") : null;
+        if (traceObj != null && !(traceObj instanceof Map)) {
+            throw new IllegalArgumentException("判定键 deviceStability 应为对象: " + traceObj.getClass().getName());
+        }
+        Object outcome = traceObj != null ? ((Map<?, ?>) traceObj).get("outcome") : null;
+        if (outcome == null) {
+            return null;
+        }
+        String value = String.valueOf(outcome);
+        if ("STABLE".equals(value) || "TIMEOUT".equals(value)) {
+            return value;
+        }
+        throw new IllegalArgumentException("判定键 stability_outcome 取值非法: " + value);
+    }
+
     private static Boolean booleanOrNull(Map<String, Object> judgementMap, String key) {
         Object v = judgementMap != null ? judgementMap.get(key) : null;
         if (v == null) {
@@ -200,6 +258,22 @@ public class ResultSnapshotWriter {
             throw new IllegalArgumentException("判定键 " + key + " 应为数组: " + v.getClass().getName());
         }
         return (List<?>) v;
+    }
+
+    /**
+     * 判定键数组原样序列化为 JSON 串（device_coeffs 落库形态）：null 与空列表同义落 null
+     * （「没有系数」与「系数为空」都不落 "[]" 占位）；非数组类型=数据损坏，硬抛不猜。
+     */
+    private static String jsonOrNull(Map<String, Object> judgementMap, String key) {
+        Object v = judgementMap != null ? judgementMap.get(key) : null;
+        if (v == null) {
+            return null;
+        }
+        if (!(v instanceof List)) {
+            throw new IllegalArgumentException("判定键 " + key + " 应为数组: " + v.getClass().getName());
+        }
+        List<?> rows = (List<?>) v;
+        return rows.isEmpty() ? null : JsonUtils.toJsonString(rows);
     }
 
     private static BigDecimal elementDecimal(Object v, String where) {
@@ -256,6 +330,19 @@ public class ResultSnapshotWriter {
         String value;
         String unit;
         String refRange;
+    }
+
+    /**
+     * 跨度漂移五列快照：零点溯源（配对/人工录入的来源、配对零点记录 id、零点响应值与取值分钟）
+     * + 判定公式。MANUAL 行 zeroRecordId/zeroResponseMinute 天然为 null（人工录入无记录可指）。
+     */
+    @Value
+    public static class SpanZeroSnapshot {
+        Long zeroRecordId;
+        BigDecimal zeroResponsePpb;
+        Instant zeroResponseMinute;
+        String zeroResponseSource;
+        String driftFormula;
     }
 
     /** 解析分析仪物理设备（复用报告侧同一解析路径，只在冻结时刻读一次）。 */

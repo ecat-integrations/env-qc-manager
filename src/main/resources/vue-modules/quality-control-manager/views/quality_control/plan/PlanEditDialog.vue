@@ -38,12 +38,18 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="执行形态">
+          <el-radio-group v-model="batchCalibrationMode">
+            <el-radio value="CALIBRATE_IF_NEEDED">检查及校准（漂移超限自动校准）</el-radio>
+            <el-radio value="CHECK_ONLY">只检查（不自动校准，仅核查漂移）</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="校准策略">
-          <el-radio-group v-model="batchPolicy">
+          <el-radio-group v-model="batchPolicy" :disabled="batchCheckOnly">
             <el-radio value="STANDARD">标准判定（0–5% 合格不校准）</el-radio>
             <el-radio value="CALIBRATE_LOW_DRIFT">低偏差也校准（0–校准限全部自动校准）</el-radio>
           </el-radio-group>
-          <div class="qc-plan-hint qc-plan-hint-block">统一预填到本集合每行计划（日常默认标准判定、周核查默认低偏差也校准），创建后可逐行修改</div>
+          <div class="qc-plan-hint qc-plan-hint-block">{{ batchCheckOnly ? '只检查集合不执行校准，无校准策略' : '统一预填到本集合每行计划（日常默认标准判定、周核查默认低偏差也校准），创建后可逐行修改' }}</div>
         </el-form-item>
       </el-form>
 
@@ -92,7 +98,7 @@
         <el-step title="类型与仪器" />
         <el-step title="浓度" />
         <el-step title="流量" />
-        <el-step title="时长参数" />
+        <el-step title="稳定度参数" />
       </el-steps>
 
       <div class="qc-plan-step-body" v-loading="submitting">
@@ -144,17 +150,25 @@
         <!-- 步骤 3：浓度（FR-01-29） -->
         <div v-show="step === 2">
           <el-form label-width="160px">
-            <template v-if="form.qcType === 'zero_check' || form.qcType === 'multi_zero_check'">
+            <template v-if="form.qcType === 'zero_check' || form.qcType === 'zero_check_only' || form.qcType === 'multi_zero_check' || form.qcType === 'multi_zero_check_only'">
               <el-form-item label="标气浓度" required>
                 <el-input model-value="0" disabled style="width: 180px" />
                 <span class="qc-plan-unit-tag">{{ concentrationUnit }}</span>
                 <div class="qc-plan-hint qc-plan-hint-block">零点检查固定为零气（0 浓度）</div>
               </el-form-item>
             </template>
-            <template v-else-if="form.qcType === 'span_check' || form.qcType === 'audit_span_check'">
+            <template v-else-if="form.qcType === 'span_check' || form.qcType === 'span_check_only' || form.qcType === 'audit_span_check'">
               <el-form-item :label="'标气浓度 (' + concentrationUnit + ')'" required>
                 <el-input-number v-model="concentrationInput" :min="0.1" :precision="3" :step="10" />
                 <span class="qc-plan-hint">{{ isCoInstrument ? 'CO 的浓度以 ppm 计，提交时自动换算为 ppb' : '必填，大于 0' }}</span>
+              </el-form-item>
+              <!-- 设备零点漂移（可选）：跨度两形态专属；有值时跨度漂移按「跨度 − 此值」判定且不再自动配对零点记录 -->
+              <el-form-item v-if="SPAN_ZERO_INPUT_TYPES.includes(form.qcType)" label="设备零点漂移">
+                <el-input-number v-model="form.zeroResponseManualPpb" :precision="3" :step="0.1" />
+                <span class="qc-plan-unit-tag">{{ concentrationUnit }}</span>
+                <div class="qc-plan-hint qc-plan-hint-block">
+                  可选（{{ concentrationUnit }}）：人工录入的设备零点漂移，填写后跨度漂移按「跨度 − 此值」计算，不再自动配对零点记录
+                </div>
               </el-form-item>
             </template>
             <template v-else-if="pointPercentTypes.includes(form.qcType)">
@@ -197,18 +211,26 @@
           </el-form>
         </div>
 
-        <!-- 步骤 5：时长参数 + 预估（FR-01-32..33） -->
+        <!-- 步骤 5：稳定度参数 + 预估（FR-01-32..33；取数已改为 ADM 分钟数据稳定即停） -->
         <div v-show="step === 4">
           <el-row :gutter="16">
             <el-col :span="14">
               <div class="qc-plan-duration-header">
-                <span>时长参数</span>
+                <span>稳定度参数</span>
                 <el-button size="small" @click="resetDurationDefaults">恢复默认值</el-button>
               </div>
               <el-form label-width="180px">
-                <el-form-item v-for="p in applicableDurationParams" :key="p.key" :label="p.label + ' (' + p.unit + ')'">
-                  <el-input-number v-model="durationValues[p.key]" :min="p.min != null ? p.min : 1" :step="1" :precision="0" />
-                  <span class="qc-plan-hint">默认 {{ p.defaultValue }}</span>
+                <el-form-item v-for="p in applicableDurationParams" :key="p.key" :label="p.label + ' (' + durationParamUnit(p) + ')'">
+                  <!-- 稳定度阈值是唯一可非整数的项（大于 0 的有限数）：可非整数输入，其余项保持整数秒/条/轮 -->
+                  <el-input-number
+                    v-if="p.threshold"
+                    v-model="thresholdInput"
+                    :min="0.001"
+                    :step="0.1"
+                    :precision="3"
+                  />
+                  <el-input-number v-else v-model="durationValues[p.key]" :min="p.min != null ? p.min : 1" :step="1" :precision="0" />
+                  <span class="qc-plan-hint">默认 {{ durationParamDefault(p) }}</span>
                 </el-form-item>
               </el-form>
             </el-col>
@@ -268,16 +290,19 @@ const visible = ref(false);
 const step = ref(0);
 const submitting = ref(false);
 
-/** 质控类型闭集（与 QualityControlTypeEnum name 对齐） */
+/** 质控类型闭集（与 QualityControlTypeEnum name 对齐；只检查类型紧随同族检查及校准类型） */
 const QC_TYPE_OPTIONS = [
-  { value: 'zero_check', label: '零点检查' },
-  { value: 'span_check', label: '跨度检查' },
+  { value: 'zero_check', label: '零点检查及校准' },
+  { value: 'zero_check_only', label: '零点检查' },
+  { value: 'span_check', label: '跨度检查及校准' },
+  { value: 'span_check_only', label: '跨度检查' },
   { value: 'multi_check', label: '多点检查' },
   { value: 'precision_check', label: '精密度检查' },
   { value: 'accuracy_check', label: '准确度检查' },
   { value: 'conversion_check', label: '转换率检查' },
   { value: 'audit_span_check', label: '人工核查' },
-  { value: 'multi_zero_check', label: '多仪器零点质控' }
+  { value: 'multi_zero_check', label: '多仪器零点检查及校准' },
+  { value: 'multi_zero_check_only', label: '多仪器零点检查' }
 ];
 
 /** 仪器候选闭集（代码键 NO2 ↔ 展示名 NOx） */
@@ -288,14 +313,19 @@ const INSTRUMENT_OPTIONS = [
   { value: 'O3', label: 'O3' }
 ];
 
-/** 需要绝对浓度 / 支持量程百分比序列的类型（与 PlanParamValidator 同源规则） */
-const CONCENTRATION_REQUIRED_TYPES = ['span_check', 'audit_span_check'];
+/** 需要绝对浓度 / 支持量程百分比序列的类型（与 PlanParamValidator 同源规则）：
+ *  只检查跨度与检查及校准跨度同口径——计划浓度是判定基准，必填。 */
+const CONCENTRATION_REQUIRED_TYPES = ['span_check', 'span_check_only', 'audit_span_check'];
 const pointPercentTypes = ['multi_check', 'accuracy_check'];
 
 /** 多仪器多选类型（FR-01-27：1~4 台；与 PlanParamValidator.MULTI_INSTRUMENT_TYPES 同源） */
-const multiInstrumentTypes = ['multi_zero_check'];
+const multiInstrumentTypes = ['multi_zero_check', 'multi_zero_check_only'];
 
-/** 可设校准策略的类型（与 PlanParamValidator.POLICY_APPLICABLE_TYPES 同源）：人工核查与其余类型不适用 */
+/** 设备零点漂移输入适用类型（跨度两形态）：零点任务没有「减零点」语义，audit_span_check 人工核查同属不可设 */
+const SPAN_ZERO_INPUT_TYPES = ['span_check', 'span_check_only'];
+
+/** 可设校准策略的类型（与 PlanParamValidator.POLICY_APPLICABLE_TYPES 同源）：只检查类型不校准、
+ *  策略无意义，与人工核查一样不适用——后端对不适用类型携带策略直接报错 */
 const POLICY_APPLICABLE_TYPES = ['zero_check', 'span_check', 'multi_zero_check'];
 
 /** 量程百分比默认序列（composer 默认，01 §6 FR-01-33：multi / accuracy） */
@@ -305,21 +335,34 @@ const DEFAULT_POINT_PERCENTS = {
 };
 
 /**
- * 时长参数默认值常量表（01 §6 FR-01-33；key = durationOverrides 白名单）。
+ * 存在校准后复测段的质控类型（与 PlanParamValidator.VERIFICATION_SEGMENT_TYPES 同源）：
+ * 复测两项只对这些类型出现——只检查类型无校准/复测段，后端对复测键先行拒收，面板不给入口。
+ */
+const VERIFICATION_PARAM_TYPES = ['zero_check', 'span_check', 'multi_zero_check'];
+
+/**
+ * 时长参数默认值常量表（01 §6 FR-01-33 + 稳定度七键；key = durationOverrides 白名单）。
  * applicableTypes 用函数表达「适用类型」列；序列类 2 键由步骤 3 的
  * pointPercents 一等字段承载（composer 语义同源），不在本表重复编辑。
  * min 缺省 1；零气开阀延迟显式 min: 0——composer 默认 0=未配置不等待，0 是合法业务值，
  * 输入框下限必须放行到 0：否则预填 0 被钳成 1 展示，且 1≠默认会被稀疏覆盖误存进 duration_overrides。
+ * 稳定条数两键显式 min: 2（单点无稳定度可言）；稳定度阈值标记 threshold: true——
+ * 表单值恒持内部 ppb、可非整数（CO 仪器界面按 ppm 换算见 thresholdInput），defaultValue 是非 CO 口径。
  */
 const DURATION_PARAM_DEFS = [
   { key: 'commandDelaySeconds', label: '命令延迟', unit: '秒', defaultValue: 2, applicableTypes: null },
-  { key: 'stableTimeSeconds', label: '稳定时间', unit: '秒', defaultValue: 1280, applicableTypes: t => t !== 'conversion_check' },
-  { key: 'sampleCount', label: '采样次数', unit: '次', defaultValue: 3, applicableTypes: t => t !== 'conversion_check' },
-  { key: 'sampleIntervalSeconds', label: '采样间隔', unit: '秒', defaultValue: 30, applicableTypes: t => t !== 'conversion_check' },
+  // 稳定度五键（取数段：ADM 分钟数据「稳定即停」），全部类型适用
+  { key: 'stableMaxWaitSeconds', label: '取数最长等待', unit: '秒', defaultValue: 1280, applicableTypes: null },
+  { key: 'stableWindowSize', label: '稳定条数', unit: '条', defaultValue: 5, min: 2, applicableTypes: null },
+  { key: 'stableThresholdPpb', label: '稳定度阈值', unit: 'ppb', defaultValue: 1, min: 0.001, threshold: true, applicableTypes: null },
+  { key: 'minuteDataPollSeconds', label: '分钟数据查询间隔', unit: '秒', defaultValue: 5, applicableTypes: null },
+  { key: 'minuteDataGraceSeconds', label: '分钟数据就绪宽限', unit: '秒', defaultValue: 60, applicableTypes: null },
   { key: 'calibrationTimeSeconds', label: '校准时间', unit: '秒', defaultValue: 61, applicableTypes: t => t === 'zero_check' || t === 'span_check' || t === 'multi_zero_check' },
-  { key: 'verificationStableTimeSeconds', label: '核查稳定时间', unit: '秒', defaultValue: 30, applicableTypes: t => t === 'zero_check' || t === 'span_check' || t === 'multi_zero_check' },
-  { key: 'verificationSampleCount', label: '核查采样次数', unit: '次', defaultValue: 3, applicableTypes: t => t === 'zero_check' || t === 'span_check' || t === 'multi_zero_check' },
-  { key: 'zeroGasOpenDelaySeconds', label: '零气开阀延迟', unit: '秒', defaultValue: 0, min: 0, applicableTypes: t => t === 'zero_check' || t === 'multi_zero_check' },
+  // 复测两项只对三个「检查及校准」类型出现（只检查类型后端先行拒收校准段键）
+  { key: 'verificationMaxWaitSeconds', label: '复测最长等待', unit: '秒', defaultValue: 300, applicableTypes: t => VERIFICATION_PARAM_TYPES.includes(t) },
+  { key: 'verificationWindowSize', label: '复测稳定条数', unit: '条', defaultValue: 2, min: 2, applicableTypes: t => VERIFICATION_PARAM_TYPES.includes(t) },
+  // 三个校准段键刻意不含只检查类型（无校准段，配置了后端也拒收）；零气开阀延迟是零点族判定段参数，只检查零点同样适用
+  { key: 'zeroGasOpenDelaySeconds', label: '零气开阀延迟', unit: '秒', defaultValue: 0, min: 0, applicableTypes: t => t === 'zero_check' || t === 'zero_check_only' || t === 'multi_zero_check' || t === 'multi_zero_check_only' },
   { key: 'recoveryDelaySeconds', label: '恢复延迟', unit: '秒', defaultValue: 60, applicableTypes: null },
   { key: 'precisionRounds', label: '精密度轮数', unit: '轮', defaultValue: 6, applicableTypes: t => t === 'precision_check' },
   { key: 'conversionRounds', label: '转换效率轮数', unit: '轮', defaultValue: 3, applicableTypes: t => t === 'conversion_check' },
@@ -333,6 +376,8 @@ const form = reactive({
   qcType: null,
   instruments: [],
   concentrationPpb: null,
+  // 设备零点漂移（显示口径随仪器：CO 按 ppm、其余 ppb；buildSaveDto 提交时换算回 ppb 存储口径）
+  zeroResponseManualPpb: null,
   pointPercents: null,
   flowRateLpm: 4.0,
   durationOverrides: null,
@@ -384,6 +429,10 @@ const MODE_OPTIONS = [
 
 const dialogTitle = computed(() => (form.id != null ? '编辑质控计划' : '新建质控计划'));
 
+/** 校准策略仅对「检查及校准」三类适用（与上方 POLICY_APPLICABLE_TYPES 同源，即后端
+ *  PlanParamValidator.POLICY_APPLICABLE_TYPES）：驱动模板校准策略单选的显示，其余类型不渲染入口 */
+const policyApplicable = computed(() => POLICY_APPLICABLE_TYPES.includes(form.qcType));
+
 const instrumentSelection = ref([]);
 const pointPercentsText = ref('');
 const durationValues = reactive({});
@@ -416,6 +465,15 @@ const collectionName = ref('');
 const gasSelection = ref([]);
 /** 集合校准策略单选：界面恒有值；STANDARD 提交 null（与工厂 NULL=STANDARD 落库语义一致） */
 const batchPolicy = ref('STANDARD');
+/** 集合执行形态：缺省检查及校准（=既有行为）；只检查集合后端对校准策略显式报错，前端禁用并复位 STANDARD */
+const batchCalibrationMode = ref('CALIBRATE_IF_NEEDED');
+const batchCheckOnly = computed(() => batchCalibrationMode.value === 'CHECK_ONLY');
+// 切只检查即复位策略：该形态下策略不落行，留着旧选择会让人误以为它仍会生效
+watch(batchCalibrationMode, v => {
+  if (v === 'CHECK_ONLY') {
+    batchPolicy.value = 'STANDARD';
+  }
+});
 /** 逐槽行状态（时刻 + 同日优先级）：取消勾选不丢已改值，重勾即回显 */
 const slotRows = reactive({});
 /** 间隔预警拦截态：created=false 时置位，展示预警并放开「强制保存」 */
@@ -449,7 +507,9 @@ const instrumentHint = computed(() => {
     return '当前类型单选一台仪器；转换效率检查锁定 NOx，不可更改';
   }
   if (multiInstrumentTypes.includes(form.qcType)) {
-    return '多仪器零点质控：可多选 1~4 台仪器（触发后由一次 flow 并行驱动）';
+    // 类型名按当前选择从选项表取：多仪器两形态「是否自动校准」不同，提示混称会误导
+    const typeLabel = QC_TYPE_OPTIONS.find(t => t.value === form.qcType).label;
+    return typeLabel + '：可多选 1~4 台仪器（触发后由一次 flow 并行驱动）';
   }
   return '当前类型单选一台仪器';
 });
@@ -464,6 +524,10 @@ function onQcTypeChange() {
     form.instruments = [];
   }
   form.concentrationPpb = null;
+  // 零点漂移录入只属跨度两形态：仅切到非跨度族类型才清空（两形态互切输入框仍在，不丢已录入值）
+  if (!SPAN_ZERO_INPUT_TYPES.includes(form.qcType)) {
+    form.zeroResponseManualPpb = null;
+  }
   // 策略随类型重置回缺省（类型切换即适用域变化，不跨类型携带旧选择）
   form.calibrationPolicy = 'STANDARD';
   if (pointPercentTypes.includes(form.qcType)) {
@@ -483,7 +547,8 @@ function onQcTypeChange() {
 function initDurationValues(savedOverrides) {
   for (const p of DURATION_PARAM_DEFS) {
     const saved = savedOverrides ? savedOverrides[p.key] : undefined;
-    durationValues[p.key] = saved != null ? saved : p.defaultValue;
+    durationValues[p.key] = saved != null ? saved
+      : (p.threshold ? thresholdDefaultPpb() : p.defaultValue);
   }
   applicableDurationParams.value = applicableParamsFor(form.qcType);
 }
@@ -499,6 +564,11 @@ function onInstrumentChange(vals) {
     instrumentSelection.value = [vals[vals.length - 1]];
   }
   form.instruments = [...instrumentSelection.value];
+  // 稳定度阈值默认随仪器单位变（CO 100ppb=0.1ppm、其余 1ppb）：仅未自定义（值等于两档默认之一）时跟随重置，已录入的自定义值不吞
+  const threshold = durationValues.stableThresholdPpb;
+  if (threshold == null || threshold === 1 || threshold === 100) {
+    durationValues.stableThresholdPpb = thresholdDefaultPpb();
+  }
 }
 
 function instrumentDisabled(value) {
@@ -533,6 +603,47 @@ const concentrationInput = computed({
     form.concentrationPpb = isCoInstrument.value && form.instruments.length === 1 ? v * 1000 : v;
   }
 });
+
+/**
+ * 稳定度阈值输入代理（与浓度输入代理同一架构）：durationValues 恒持内部 ppb（存储/提交口径），
+ * CO 仪器在输入框按 ppm 展示，写入 ×1000、读取（含编辑回填）÷1000 并保留 4 位小数去浮点尾差。
+ */
+const thresholdInput = computed({
+  get() {
+    if (durationValues.stableThresholdPpb == null) {
+      return null;
+    }
+    return concentrationUnit.value === 'ppm'
+      ? Math.round((durationValues.stableThresholdPpb / 1000) * 10000) / 10000
+      : durationValues.stableThresholdPpb;
+  },
+  set(v) {
+    if (v == null) {
+      durationValues.stableThresholdPpb = null;
+      return;
+    }
+    durationValues.stableThresholdPpb = concentrationUnit.value === 'ppm' ? v * 1000 : v;
+  }
+});
+
+/** 稳定度阈值默认（内部 ppb，与 PlanParamValidator/composer 同源：CO 100、其余 1）——表内 defaultValue 是非 CO 口径。 */
+function thresholdDefaultPpb() {
+  return concentrationUnit.value === 'ppm' ? 100 : 1;
+}
+
+/** 行标签单位：稳定度阈值随仪器（CO 界面 ppm、其余 ppb），其余行用表内静态单位。 */
+function durationParamUnit(p) {
+  return p.threshold ? concentrationUnit.value : p.unit;
+}
+
+/** 行默认提示值：稳定度阈值按仪器给默认（CO 0.1 ppm / 其余 1 ppb），其余行用表内 defaultValue。 */
+function durationParamDefault(p) {
+  if (!p.threshold) {
+    return p.defaultValue;
+  }
+  const ppb = thresholdDefaultPpb();
+  return concentrationUnit.value === 'ppm' ? Math.round((ppb / 1000) * 10000) / 10000 : ppb;
+}
 
 function nextStep() {
   if (step.value === 0 && !validateScheduleStep()) {
@@ -706,19 +817,28 @@ function refreshPoints() {
 /** Fix-4：恢复默认值——时长表单重置为 DEFAULT 常量、清空 overrides 差量并触发预估刷新 */
 function resetDurationDefaults() {
   for (const p of DURATION_PARAM_DEFS) {
-    durationValues[p.key] = p.defaultValue;
+    durationValues[p.key] = p.threshold ? thresholdDefaultPpb() : p.defaultValue;
   }
   if (step.value === 4) {
     scheduleEstimate();
   }
 }
 
-/** 稀疏覆盖：仅收集偏离默认值的键（duration_overrides 只存改过项） */
+/** 稀疏覆盖：仅收集偏离默认值的非空项（duration_overrides 只存改过项）；
+ *  稳定度阈值恒持内部 ppb、可非整数（3 位收敛），默认随仪器（CO 100 其余 1）；其余键均为整数秒/条/轮。 */
 function collectDurationOverrides() {
   const overrides = {};
   for (const p of DURATION_PARAM_DEFS) {
     const v = durationValues[p.key];
-    if (v != null && Number.isFinite(Number(v)) && Number(v) !== p.defaultValue) {
+    if (v == null || !Number.isFinite(Number(v))) {
+      continue;
+    }
+    if (p.threshold) {
+      const ppb = Math.round(Number(v) * 1000) / 1000;
+      if (ppb !== thresholdDefaultPpb()) {
+        overrides[p.key] = ppb;
+      }
+    } else if (Number(v) !== p.defaultValue) {
       overrides[p.key] = Math.round(Number(v));
     }
   }
@@ -800,6 +920,11 @@ function buildSaveDto() {
   if (CONCENTRATION_REQUIRED_TYPES.includes(form.qcType)) {
     dto.concentrationPpb = form.concentrationPpb;
   }
+  // 设备零点漂移：仅跨度两形态携带（后端对其他类型拒绝），有值才落；显示口径 CO=ppm、其余=ppb，
+  // 提交恒 ×1000 回 ppb 存储口径（与 concentrationUnit 展示单位同一判据，换算不与标签脱节）
+  if (SPAN_ZERO_INPUT_TYPES.includes(form.qcType) && form.zeroResponseManualPpb != null) {
+    dto.zeroResponseManualPpb = concentrationUnit.value === 'ppm' ? form.zeroResponseManualPpb * 1000 : form.zeroResponseManualPpb;
+  }
   if (pointPercentTypes.includes(form.qcType)) {
     dto.pointPercents = parsePointPercentsText(pointPercentsText.value).map(p => Math.round(p * 1000) / 1000);
   }
@@ -832,6 +957,7 @@ function submitCollection(force) {
     template: batchTemplate.value,
     collectionName: collectionName.value.trim(),
     instruments: [...canonicalGases.value],
+    calibrationMode: batchCalibrationMode.value,
     calibrationPolicy: batchPolicy.value === 'STANDARD' ? null : batchPolicy.value,
     scheduleType: batchSchedule.scheduleType,
     planStartTime: batchSchedule.planStartTime ? ensureRfc3339(batchSchedule.planStartTime) : null,
@@ -905,7 +1031,7 @@ const batchPreviewRows = computed(() => {
     rows.push({
       key: 'zero',
       name: collectionName.value + '-' + zeroGasLabel.value + '-零点',
-      typeLabel: '多仪器零点质控',
+      typeLabel: batchCheckOnly.value ? '多仪器零点检查' : '多仪器零点检查及校准',
       gasLabel: zeroGasLabel.value,
       row: slotRows.zero
     });
@@ -915,7 +1041,7 @@ const batchPreviewRows = computed(() => {
       rows.push({
         key: s.gas,
         name: collectionName.value + '-' + s.display + '-跨度',
-        typeLabel: '跨度检查',
+        typeLabel: batchCheckOnly.value ? '跨度检查' : '跨度检查及校准',
         gasLabel: s.display,
         row: slotRows[s.gas]
       });
@@ -945,6 +1071,7 @@ function enterBatch(tpl) {
   batchSchedule.planStartTime = todayIsoDate();
   batchSchedule.planEndTime = null;
   gasSelection.value = SLOT_ORDER.map(s => s.gas);
+  batchCalibrationMode.value = 'CALIBRATE_IF_NEEDED';
   batchPolicy.value = tpl === 'WEEKLY' ? 'CALIBRATE_LOW_DRIFT' : 'STANDARD';
   const defaultPriority = tpl === 'WEEKLY' ? 'HIGH' : 'LOW';
   slotRows.zero = { time: ZERO_SLOT, priority: defaultPriority };
@@ -993,6 +1120,10 @@ function open(plan) {
   form.instruments = Array.isArray(instruments) ? [...instruments] : [];
   instrumentSelection.value = [...form.instruments];
   form.concentrationPpb = plan.concentrationPpb != null ? Number(plan.concentrationPpb) : null;
+  // 设备零点漂移回显：存储恒 ppb，CO 仪器输入框按 ppm 显示（÷1000），提交时再 ×1000 回存储口径
+  form.zeroResponseManualPpb = plan.zeroResponseManualPpb != null
+    ? (concentrationUnit.value === 'ppm' ? Number(plan.zeroResponseManualPpb) / 1000 : Number(plan.zeroResponseManualPpb))
+    : null;
   const percents = parseJson(plan.pointPercents, null);
   form.pointPercents = Array.isArray(percents) ? [...percents] : null;
   pointPercentsText.value = pointPercentsToText(form.pointPercents);
@@ -1012,6 +1143,7 @@ function initCreateState() {
   form.instruments = [];
   instrumentSelection.value = [];
   form.concentrationPpb = null;
+  form.zeroResponseManualPpb = null;
   form.pointPercents = null;
   pointPercentsText.value = '';
   form.flowRateLpm = 4.0;

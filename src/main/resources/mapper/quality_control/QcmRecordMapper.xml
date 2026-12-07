@@ -31,6 +31,16 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="slope"    column="slope"    />
         <result property="intercept"    column="intercept"    />
         <result property="correlation"    column="correlation"    />
+        <result property="deviceCoeffs"    column="device_coeffs"    />
+        <result property="zeroRecordId"    column="zero_record_id"    />
+        <result property="zeroResponsePpb"    column="zero_response_ppb"    />
+        <result property="zeroResponseMinute"    column="zero_response_minute"
+                typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
+        <result property="zeroResponseSource"    column="zero_response_source"    />
+        <result property="driftFormula"    column="drift_formula"    />
+        <result property="deviceValueMinute"    column="device_value_minute"
+                typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
+        <result property="stabilityOutcome"    column="stability_outcome"    />
         <result property="fullScale"    column="full_scale"    />
         <result property="instrumentName"    column="instrument_name"    />
         <result property="instrumentNo"    column="instrument_no"    />
@@ -60,6 +70,8 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                check_pass_limit, check_calib_limit, is_pass, slope, intercept, correlation,
                full_scale, instrument_name, instrument_no, gas_source, gas_no, gas_concentration, gas_concentration_unit,
                sampling_start_time, sampling_end_time, trigger_request_id, flow_type, flow_execution_ref,
+               device_coeffs, zero_record_id, zero_response_ppb, zero_response_minute, zero_response_source, drift_formula,
+               device_value_minute, stability_outcome,
                created_by, updated_by, create_time, update_time
         from qcm_record
     </sql>
@@ -164,6 +176,20 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         select id from qcm_record where batch_id = #{batchId} order by id asc
     </select>
 
+    <!-- 跨度触发前的零点配对查询：同参数、零点族落库码、执行成功、同一自然日内且早于触发时刻，取最近一条 -->
+    <select id="selectLatestZeroFamilySuccessBefore" resultMap="QcmRecordResult">
+        select id, parameter, quality_control_type, start_time, end_time, execution_status, execution_log
+        from qcm_record
+        where parameter = #{parameter}
+          and quality_control_type in
+          <foreach item="code" collection="zeroFamilyCodes" open="(" separator="," close=")">#{code}</foreach>
+          and execution_status = 2
+          and start_time &gt;= #{dayStart,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}
+          and start_time &lt; #{before,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}
+        order by start_time desc, id desc
+        limit 1
+    </select>
+
     <insert id="insert" parameterType="com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord" useGeneratedKeys="true" keyProperty="id">
         insert into qcm_record
         <trim prefix="(" suffix=")" suffixOverrides=",">
@@ -201,6 +227,14 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="triggerRequestId != null and triggerRequestId != ''">trigger_request_id,</if>
             <if test="flowType != null and flowType != ''">flow_type,</if>
             <if test="flowExecutionRef != null and flowExecutionRef != ''">flow_execution_ref,</if>
+            <if test="deviceCoeffs != null">device_coeffs,</if>
+            <if test="zeroRecordId != null">zero_record_id,</if>
+            <if test="zeroResponsePpb != null">zero_response_ppb,</if>
+            <if test="zeroResponseMinute != null">zero_response_minute,</if>
+            <if test="zeroResponseSource != null and zeroResponseSource != ''">zero_response_source,</if>
+            <if test="driftFormula != null and driftFormula != ''">drift_formula,</if>
+            <if test="deviceValueMinute != null">device_value_minute,</if>
+            <if test="stabilityOutcome != null and stabilityOutcome != ''">stability_outcome,</if>
             <if test="createdBy != null and createdBy != ''">created_by,</if>
             <if test="updatedBy != null and updatedBy != ''">updated_by,</if>
             <if test="createTime != null">create_time,</if>
@@ -241,6 +275,14 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="triggerRequestId != null and triggerRequestId != ''">#{triggerRequestId},</if>
             <if test="flowType != null and flowType != ''">#{flowType},</if>
             <if test="flowExecutionRef != null and flowExecutionRef != ''">#{flowExecutionRef},</if>
+            <if test="deviceCoeffs != null">#{deviceCoeffs}::jsonb,</if>
+            <if test="zeroRecordId != null">#{zeroRecordId},</if>
+            <if test="zeroResponsePpb != null">#{zeroResponsePpb},</if>
+            <if test="zeroResponseMinute != null">#{zeroResponseMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
+            <if test="zeroResponseSource != null and zeroResponseSource != ''">#{zeroResponseSource},</if>
+            <if test="driftFormula != null and driftFormula != ''">#{driftFormula},</if>
+            <if test="deviceValueMinute != null">#{deviceValueMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
+            <if test="stabilityOutcome != null and stabilityOutcome != ''">#{stabilityOutcome},</if>
             <if test="createdBy != null and createdBy != ''">#{createdBy},</if>
             <if test="updatedBy != null and updatedBy != ''">#{updatedBy},</if>
             <if test="createTime != null">#{createTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
@@ -307,6 +349,14 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="triggerRequestId != null and triggerRequestId != ''">trigger_request_id = #{triggerRequestId},</if>
             <if test="flowType != null and flowType != ''">flow_type = #{flowType},</if>
             <if test="flowExecutionRef != null and flowExecutionRef != ''">flow_execution_ref = #{flowExecutionRef},</if>
+            <if test="deviceCoeffs != null">device_coeffs = #{deviceCoeffs}::jsonb,</if>
+            <if test="zeroRecordId != null">zero_record_id = #{zeroRecordId},</if>
+            <if test="zeroResponsePpb != null">zero_response_ppb = #{zeroResponsePpb},</if>
+            <if test="zeroResponseMinute != null">zero_response_minute = #{zeroResponseMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
+            <if test="zeroResponseSource != null and zeroResponseSource != ''">zero_response_source = #{zeroResponseSource},</if>
+            <if test="driftFormula != null and driftFormula != ''">drift_formula = #{driftFormula},</if>
+            <if test="deviceValueMinute != null">device_value_minute = #{deviceValueMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},</if>
+            <if test="stabilityOutcome != null and stabilityOutcome != ''">stability_outcome = #{stabilityOutcome},</if>
             <if test="planId != null">plan_id = #{planId},</if>
             <if test="createdBy != null and createdBy != ''">created_by = #{createdBy},</if>
             <if test="updatedBy != null and updatedBy != ''">updated_by = #{updatedBy},</if>
@@ -337,6 +387,14 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             sampling_end_time = #{samplingEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
             flow_type = #{flowType},
             flow_execution_ref = #{flowExecutionRef},
+            device_coeffs = #{deviceCoeffs,jdbcType=OTHER}::jsonb,
+            zero_record_id = #{zeroRecordId},
+            zero_response_ppb = #{zeroResponsePpb},
+            zero_response_minute = #{zeroResponseMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
+            zero_response_source = #{zeroResponseSource},
+            drift_formula = #{driftFormula},
+            device_value_minute = #{deviceValueMinute,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
+            stability_outcome = #{stabilityOutcome},
             update_time = #{updateTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
             updated_by = #{updatedBy}
         where id = #{id}

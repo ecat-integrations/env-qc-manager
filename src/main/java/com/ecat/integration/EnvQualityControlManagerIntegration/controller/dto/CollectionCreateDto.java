@@ -2,6 +2,7 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +49,10 @@ public class CollectionCreateDto {
     /** 校准策略：STANDARD / CALIBRATE_LOW_DRIFT；空 = STANDARD（落 NULL），逐行同值预填 */
     private String calibrationPolicy;
 
+    /** 校准形态：CHECK_ONLY / CALIBRATE_IF_NEEDED；空=检查及校准。CHECK_ONLY 时零点行为
+     * multi_zero_check_only、跨度行为 span_check_only，且不接受 calibrationPolicy */
+    private String calibrationMode;
+
     /** 间隔预警强制保存：预警非阻断，true 时携 warnings 照常落库 */
     private Boolean force;
 
@@ -71,5 +76,8 @@ public class CollectionCreateDto {
 
         /** 阶段时长覆盖（key 白名单与单行创建同源，零点行为其子集） */
         private Map<String, Object> durationOverrides;
+
+        /** 设备零点漂移（内部 ppb；界面 CO 为 ppm、其余 ppb，提交时换算）。空 = 按系统配对规则；非空 = 触发时不做配对，来源记 MANUAL。仅跨度行可设 */
+        private BigDecimal zeroResponseManualPpb;
     }
 }

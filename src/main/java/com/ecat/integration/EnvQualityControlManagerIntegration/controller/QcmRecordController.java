@@ -141,7 +141,8 @@ public class QcmRecordController extends BaseController
     @GetMapping(value = "/{id}")
     public AjaxResult getInfo(@PathVariable("id") Long id)
     {
-        return success(qcmRecordService.selectQcmRecordById(id));
+        // 详情弹窗族读出专走 detail 方法：execution_log 浓度指标读出修约（SDK/报告链的原值契约不受影响）
+        return success(qcmRecordService.selectQcmRecordDetailById(id));
     }
 
     /**
@@ -159,7 +160,7 @@ public class QcmRecordController extends BaseController
             return error("仅成功结束的记录可查看质控结果");
         }
         try {
-            return success(ReportGenerator.buildSingleRecordPreviewPayload(core, r));
+            return success(ReportGenerator.buildSingleRecordPreviewPayload(core, r, qcmRecordService::selectQcmRecordById));
         } catch (IllegalArgumentException e) {
             return error(e.getMessage());
         } catch (Exception e) {
@@ -227,7 +228,7 @@ public class QcmRecordController extends BaseController
         }
         Map<String, Object> payload;
         try {
-            payload = ReportGenerator.buildSingleRecordPreviewPayload(core, r);
+            payload = ReportGenerator.buildSingleRecordPreviewPayload(core, r, qcmRecordService::selectQcmRecordById);
         } catch (Exception e) {
             response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
             response.setContentType("text/plain;charset=UTF-8");

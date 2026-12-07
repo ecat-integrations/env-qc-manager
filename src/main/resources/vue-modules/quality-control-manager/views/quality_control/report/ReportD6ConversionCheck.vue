@@ -16,8 +16,8 @@
         <td colspan="4">标气来源及编号：{{ reportData.instrument_info.gas_source }}</td>
         <td colspan="4">
           标气浓度：<br>
-          NO₂：{{ reportData.instrument_info.no2_concentration || '-' }}<br>
-          NO：{{ reportData.instrument_info.no_concentration || '-' }}
+          NO₂：{{ formatReportValue(reportData.instrument_info, 'no2_concentration') }}<br>
+          NO：{{ formatReportValue(reportData.instrument_info, 'no_concentration') }}
         </td>
       </tr>
 
@@ -32,10 +32,10 @@
       </tr>
       <tr>
         <td colspan="3">氮氧化物分析仪读数</td>
-        <td>{{ getArrayValue(reportData.orig_no2_datas, 0) }}</td>
-        <td>{{ getArrayValue(reportData.orig_no2_datas, 1) }}</td>
-        <td>{{ getArrayValue(reportData.orig_no2_datas, 2) }}</td>
-        <td>{{ reportData.orig_no2_avg || '-' }}</td>
+        <td>{{ getArrayValue('orig_no2_datas', 0) }}</td>
+        <td>{{ getArrayValue('orig_no2_datas', 1) }}</td>
+        <td>{{ getArrayValue('orig_no2_datas', 2) }}</td>
+        <td>{{ formatReportValue(reportData, 'orig_no2_avg') }}</td>
       </tr>
       <tr>
         <td colspan="3">NO₂读数</td>
@@ -49,7 +49,7 @@
         <td>-</td>
         <td>-</td>
         <td>-</td>
-        <td>{{ reportData.no2_efficiency || '-' }}</td>
+        <td>{{ formatReportValue(reportData, 'no2_efficiency') }}</td>
       </tr>
 
       <!-- 使用NO标气进行转换效率测试 -->
@@ -66,33 +66,69 @@
       <tr>
         <td rowspan="2" class="o3-status">关</td>
         <td colspan="2">[NO]<sub>orig</sub></td>
-        <td>{{ getArrayValue(reportData.orig_no_datas, 0) }}</td>
-        <td>{{ getArrayValue(reportData.orig_no_datas, 1) }}</td>
-        <td>{{ getArrayValue(reportData.orig_no_datas, 2) }}</td>
-        <td>{{ reportData.orig_no_avg || '-' }}</td>
+        <td>
+          {{ getArrayValue('orig_no_datas', 0) }}
+          <div v-if="getMinuteValue('orig_no_datas', 0)" class="report-minute-note">{{ getMinuteValue('orig_no_datas', 0) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('orig_no_datas', 1) }}
+          <div v-if="getMinuteValue('orig_no_datas', 1)" class="report-minute-note">{{ getMinuteValue('orig_no_datas', 1) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('orig_no_datas', 2) }}
+          <div v-if="getMinuteValue('orig_no_datas', 2)" class="report-minute-note">{{ getMinuteValue('orig_no_datas', 2) }}</div>
+        </td>
+        <td>{{ formatReportValue(reportData, 'orig_no_avg') }}</td>
       </tr>
       <tr>
         <td colspan="2">[NOx]<sub>orig</sub></td>
-        <td>{{ getArrayValue(reportData.orig_nox_datas, 0) }}</td>
-        <td>{{ getArrayValue(reportData.orig_nox_datas, 1) }}</td>
-        <td>{{ getArrayValue(reportData.orig_nox_datas, 2) }}</td>
-        <td>{{ reportData.orig_nox_avg || '-' }}</td>
+        <td>
+          {{ getArrayValue('orig_nox_datas', 0) }}
+          <div v-if="getMinuteValue('orig_nox_datas', 0)" class="report-minute-note">{{ getMinuteValue('orig_nox_datas', 0) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('orig_nox_datas', 1) }}
+          <div v-if="getMinuteValue('orig_nox_datas', 1)" class="report-minute-note">{{ getMinuteValue('orig_nox_datas', 1) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('orig_nox_datas', 2) }}
+          <div v-if="getMinuteValue('orig_nox_datas', 2)" class="report-minute-note">{{ getMinuteValue('orig_nox_datas', 2) }}</div>
+        </td>
+        <td>{{ formatReportValue(reportData, 'orig_nox_avg') }}</td>
       </tr>
       <!-- O3开 -->
       <tr>
         <td rowspan="2" class="o3-status">开</td>
         <td colspan="2">[NO]<sub>rem</sub></td>
-        <td>{{ getArrayValue(reportData.rem_no_datas, 0) }}</td>
-        <td>{{ getArrayValue(reportData.rem_no_datas, 1) }}</td>
-        <td>{{ getArrayValue(reportData.rem_no_datas, 2) }}</td>
-        <td>{{ reportData.rem_no_avg || '-' }}</td>
+        <td>
+          {{ getArrayValue('rem_no_datas', 0) }}
+          <div v-if="getMinuteValue('rem_no_datas', 0)" class="report-minute-note">{{ getMinuteValue('rem_no_datas', 0) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('rem_no_datas', 1) }}
+          <div v-if="getMinuteValue('rem_no_datas', 1)" class="report-minute-note">{{ getMinuteValue('rem_no_datas', 1) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('rem_no_datas', 2) }}
+          <div v-if="getMinuteValue('rem_no_datas', 2)" class="report-minute-note">{{ getMinuteValue('rem_no_datas', 2) }}</div>
+        </td>
+        <td>{{ formatReportValue(reportData, 'rem_no_avg') }}</td>
       </tr>
       <tr>
         <td colspan="2">[NOx]<sub>rem</sub></td>
-        <td>{{ getArrayValue(reportData.rem_nox_datas, 0) }}</td>
-        <td>{{ getArrayValue(reportData.rem_nox_datas, 1) }}</td>
-        <td>{{ getArrayValue(reportData.rem_nox_datas, 2) }}</td>
-        <td>{{ reportData.rem_nox_avg || '-' }}</td>
+        <td>
+          {{ getArrayValue('rem_nox_datas', 0) }}
+          <div v-if="getMinuteValue('rem_nox_datas', 0)" class="report-minute-note">{{ getMinuteValue('rem_nox_datas', 0) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('rem_nox_datas', 1) }}
+          <div v-if="getMinuteValue('rem_nox_datas', 1)" class="report-minute-note">{{ getMinuteValue('rem_nox_datas', 1) }}</div>
+        </td>
+        <td>
+          {{ getArrayValue('rem_nox_datas', 2) }}
+          <div v-if="getMinuteValue('rem_nox_datas', 2)" class="report-minute-note">{{ getMinuteValue('rem_nox_datas', 2) }}</div>
+        </td>
+        <td>{{ formatReportValue(reportData, 'rem_nox_avg') }}</td>
       </tr>
       <!-- 转换效率 -->
       <tr>
@@ -100,7 +136,7 @@
         <td>-</td>
         <td>-</td>
         <td>-</td>
-        <td>{{ reportData.efficiency || '-' }}</td>
+        <td>{{ formatReportValue(reportData, 'efficiency') }}</td>
       </tr>
 
       <!-- 结果评价 -->
@@ -125,6 +161,7 @@
 
 <script setup>
 import { defineProps, computed } from 'vue';
+import { formatReportValue, formatReportListValue, minuteClock } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {
@@ -135,13 +172,11 @@ const props = defineProps({
 
 const info = computed(() => props.reportData.instrument_info || {});
 
-const getArrayValue = (arr, index) => {
-  if (Array.isArray(arr) && arr.length > index) {
-    const v = arr[index];
-    return v !== null && v !== undefined ? v : '-';
-  }
-  return '-';
-};
+/** 数据数组单元格：统一走机器值列表渲染（读 <键>_num/<键>_unit 同位元素，无机器键回退展示串），空位沿组件 '-' 占位。 */
+const getArrayValue = (key, index) => formatReportListValue(props.reportData, key, index);
+
+/** 读数取值分钟小字（同位下标取 <键>_minute，按串自带偏移显示 HH:mm）：无分钟组或空位返回空串不渲染。 */
+const getMinuteValue = (key, index) => minuteClock((props.reportData[key + '_minute'] || [])[index]);
 
 /** 与后端 execution_log 中 statusMap/result.isPass 一致，不用中文备注推断。 */
 const isPass = computed(() => {
@@ -156,6 +191,12 @@ const isPass = computed(() => {
 </script>
 
 <style scoped>
+/* 读数取值分钟小字：读数单元格下方 HH:mm（按串自带偏移的本地时间），无分钟不渲染 */
+.report-minute-note {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
+}
 .report-d6 {
   font-family: "SimSun", "宋体", Arial, sans-serif;
   padding: 20px;

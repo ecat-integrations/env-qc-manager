@@ -48,6 +48,9 @@ public class QcmPlan {
     /** 线性/准确度的量程百分比序列 JSON（0~1 小数）；NULL=走默认序列 */
     private String pointPercents;
 
+    /** 设备零点漂移（内部 ppb；界面 CO 为 ppm、其余 ppb，提交时换算）。空 = 按系统配对规则；非空 = 触发时不做配对，来源记 MANUAL */
+    private BigDecimal zeroResponseManualPpb;
+
     /** 校准策略：STANDARD / CALIBRATE_LOW_DRIFT；NULL=STANDARD。适用 zero_check/span_check/multi_zero_check */
     private String calibrationPolicy;
 

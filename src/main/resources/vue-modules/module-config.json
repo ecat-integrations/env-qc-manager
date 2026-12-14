@@ -22,6 +22,31 @@
           },
           "children": [
             {
+              "name": "quality_control_quick",
+              "path": "quality_control_quick",
+              "hidden": false,
+              "component": "views/quality_control/quick",
+              "permissions": [
+                "quality_control:quick:list"
+              ],
+              "buttons": [
+                {
+                  "title": "发起",
+                  "perms": "quality_control:quick:run"
+                },
+                {
+                  "title": "维护预设",
+                  "perms": "quality_control:quick:edit"
+                }
+              ],
+              "meta": {
+                "title": "快捷执行",
+                "icon": "guide",
+                "noCache": false,
+                "link": null
+              }
+            },
+            {
               "name": "quality_control_records",
               "path": "quality_control_records",
               "hidden": false,

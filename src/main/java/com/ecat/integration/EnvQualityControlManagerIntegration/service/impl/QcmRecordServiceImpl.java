@@ -25,6 +25,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmReco
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.StopOutcome;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 
@@ -234,8 +235,15 @@ public class QcmRecordServiceImpl implements IQcmRecordService
     private static final Set<String> CONCENTRATION_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "deviceValue", "deviceValues", "stdValue", "stdValues", "resultValue", "checkPassLimit",
             "checkCalibLimit", "verificationValue", "mean", "deviceStdGas", "devicesStdGas",
-            "checkData", "precision", "efficiency",
-            "slope", "intercept", "standardDeviation", "relativeError")));
+            "checkData", "standardDeviation")));
+    /** 百分比类指标键（读出按 PERCENT_DECIMALS 1 位）：精密度 RSD / 转换效率 / 平均相对误差。 */
+    private static final Set<String> PERCENT_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "precision", "efficiency", "relativeError")));
+    /** 曲线指标键：斜率 2 位、截距 3 位（与报告机器值同源 QcNumericRules）。 */
+    private static final Set<String> SLOPE_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "slope", "slopeBefore", "slopeAfter")));
+    private static final Set<String> INTERCEPT_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "intercept", "interceptBefore", "interceptAfter")));
 
     /** 浓度读数/均值列表键前缀：origNo 与 remNo 开头的键（含 Nox/No2 变体）各轮读数与均值。 */
     private static final String[] CONCENTRATION_METRIC_KEY_PREFIXES = {"origNo", "remNo"};
@@ -287,7 +295,7 @@ public class QcmRecordServiceImpl implements IQcmRecordService
     }
 
     /** 设备系数读出修约（详情展示面；存储与 SDK 走 {@link #selectQcmRecordById} 的原值不动）：四个数值字段
-     * 非 null 按统一 3 位修约、校准后未发生的 null 如实保留，channel/reason 文本不动。NULL/空白原样返回
+     * 非 null 按指标位数修约（斜率 2 位、截距 3 位）、校准后未发生的 null 如实保留，channel/reason 文本不动。NULL/空白原样返回
      * （无快照的存量记录如实为 null）。畸形 JSON/元素形态不符回退原串并带 recordId 告警——读出口（列表+
      * 单条详情）一条坏行不得让整页 500、坏行反而不可见；原串回退保证坏行可见、系数错用风险由告警暴露
      * （SDK 契约面 parseDeviceCoefficients 维持硬抛）。 */
@@ -304,8 +312,9 @@ public class QcmRecordServiceImpl implements IQcmRecordService
                 Map<String, Object> shapedRow = new LinkedHashMap<>(coeff.size());
                 for (Map.Entry<?, ?> entry : coeff.entrySet()) {
                     String key = String.valueOf(entry.getKey());
+                    // 系数键位数与结果区同规则：斜率 2 位、截距 3 位（配置源 QcNumericRules）——两个展示面对同一系数位数一致
                     shapedRow.put(key, DEVICE_COEFF_NUMERIC_KEYS.contains(key) && entry.getValue() instanceof Number
-                            ? ReportFormatSupport.roundForDisplay(((Number) entry.getValue()).doubleValue())
+                            ? roundScaled(entry.getValue(), scaleForMetricKey(key))
                             : entry.getValue());
                 }
                 shaped.add(shapedRow);
@@ -334,23 +343,36 @@ public class QcmRecordServiceImpl implements IQcmRecordService
             if (!isConcentrationMetricKey(key)) {
                 continue;
             }
+            int scale = scaleForMetricKey(key);
             Object value = entry.getValue();
             if (value instanceof Number) {
-                entry.setValue(ReportFormatSupport.roundForDisplay(((Number) value).doubleValue()));
+                entry.setValue(roundScaled(value, scale));
             } else if (value instanceof List) {
                 List<?> values = (List<?>) value;
                 List<Object> rounded = new ArrayList<>(values.size());
                 for (Object item : values) {
-                    rounded.add(item instanceof Number
-                            ? ReportFormatSupport.roundForDisplay(((Number) item).doubleValue()) : item);
+                    rounded.add(item instanceof Number ? roundScaled(item, scale) : item);
                 }
                 entry.setValue(rounded);
             }
         }
     }
 
+    /** 指标键对应读出位数：百分比 1 位、斜率 2 位、截距 3 位、其余（浓度类）按默认浓度位数。 */
+    private static int scaleForMetricKey(String key) {
+        if (PERCENT_METRIC_KEYS.contains(key)) return ReportFormatSupport.PERCENT_DECIMALS;
+        if (SLOPE_METRIC_KEYS.contains(key)) return rules().metricDecimals(QcMetric.CURVE_SLOPE);
+        if (INTERCEPT_METRIC_KEYS.contains(key)) return rules().metricDecimals(QcMetric.CURVE_INTERCEPT);
+        return ReportFormatSupport.DISPLAY_DECIMALS;
+    }
+
+    private static com.ecat.integration.EnvCalibrationComposerIntegration.QcNumericRules rules() {
+        return ReportFormatSupport.rules();
+    }
+
     private static boolean isConcentrationMetricKey(String key) {
-        if (CONCENTRATION_METRIC_KEYS.contains(key)) {
+        if (CONCENTRATION_METRIC_KEYS.contains(key) || PERCENT_METRIC_KEYS.contains(key)
+                || SLOPE_METRIC_KEYS.contains(key) || INTERCEPT_METRIC_KEYS.contains(key)) {
             return true;
         }
         for (String prefix : CONCENTRATION_METRIC_KEY_PREFIXES) {
@@ -420,7 +442,7 @@ public class QcmRecordServiceImpl implements IQcmRecordService
         if (!(value instanceof Number)) {
             return value;
         }
-        return BigDecimal.valueOf(((Number) value).doubleValue())
+        return new BigDecimal(Double.toString(((Number) value).doubleValue()))
                 .setScale(scale, ReportFormatSupport.DISPLAY_ROUNDING).doubleValue();
     }
 

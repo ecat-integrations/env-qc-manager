@@ -24,7 +24,7 @@ import static org.mockito.Mockito.when;
 /**
  * 机检夹具工厂（{@link ReportContentMachineValueConformanceTest} 专用）：每类报告走真实生成器
  * 构造「所有数值键都非空」的 report_content，mock 装置沿各 {@code Gen*ReportTest} 既有记录/日志/设备夹具。
- * 期望值由源值按统一 3 位 HALF_EVEN 独立推导，机检断言只锁「展示串 ⇔ 机器值」逐键一致这一契约，
+ * 机检断言只锁「展示串 ⇔ 机器值」逐键一致这一契约（位数随 composer 统一配置源按气种/指标取），
  * 不复述各 Gen 测试已有的具体数值断言。
  *
  * @author coffee

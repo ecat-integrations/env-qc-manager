@@ -81,6 +81,25 @@ class EnvQualityControlTaskConstructResultTest {
     }
 
     @Test
+    void accuracyBranch_persistsZeroPointsSkipped() {
+        // 准确度允许零点梯度：零点不参与示值误差 D 求和（分母不计该点），落库记录须带上被跳过的
+        // 零点数——客户手算 D 时分母才对得上，e2e 也能逐项断言（2026-12-14 客户补充缺陷的产出物面）
+        ExposedTask t = new ExposedTask();
+        AccuracyResult ar = new AccuracyResult();
+        ar.setSlope(1f);
+        ar.setIntercept(0f);
+        ar.setCorrelation(1f);
+        ar.setRelativeError(0.1f);
+        ar.setZeroPointsSkipped(1);
+        ar.setPass(true);
+        String json = t.build(null, new HashMap<>(), ar, QualityControlTypeEnum.ACCURACY_CHECK.getCode());
+        Map<String, Object> root = QualityControlExecutionLogHelper.parseRootMap(json);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> res = (Map<String, Object>) root.get("result");
+        assertEquals(1, ((Number) res.get("zeroPointsSkipped")).intValue());
+    }
+
+    @Test
     void conversionBranch_containsEfficiency_notSlope() {
         ExposedTask t = new ExposedTask();
         ConversionResult cr = new ConversionResult(true, 95f, "");

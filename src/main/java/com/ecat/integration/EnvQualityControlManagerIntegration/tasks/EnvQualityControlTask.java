@@ -232,6 +232,8 @@ public class EnvQualityControlTask extends Task implements QcResultFormatter {
             metrics.put("check_a_min", check_a_min);
             metrics.put("check_b_scope", check_b_scope);
             metrics.put("relativeError", accuracyResult.getRelativeError());
+            // 零点梯度不参与 D 求和（分母不计该点）：落库带上被跳过的零点数，报告/手算 D 的分母才对得上
+            metrics.put("zeroPointsSkipped", accuracyResult.getZeroPointsSkipped());
             metrics.put("isPass", result.isPass());
             putMinuteAndStabilityLists(metrics, accuracyResult.getDeviceValueMinutes(),
                     accuracyResult.getStabilities());

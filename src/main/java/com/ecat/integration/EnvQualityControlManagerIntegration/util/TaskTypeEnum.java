@@ -14,7 +14,9 @@ public enum TaskTypeEnum {
     AUTO("0", "计划触发"),
     MANUAL("1", "手动触发"),
     REMOTE("3", "远程平台触发"),
-    LIVE("2", "现场任务");
+    LIVE("2", "现场任务"),
+    /** 快捷面板一键发起（与计划手动触发区分，记录页可按触发方式筛选/统计） */
+    QUICK("4", "快捷触发");
 
     @Getter
     private final String code;

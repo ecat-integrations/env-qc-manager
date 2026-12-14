@@ -86,6 +86,9 @@ public class SdkRecordDetail {
         /** 预估时长秒 */
         Long estimatedSeconds;
 
+        /** 执行状态（COMPLETED/SKIPPED/ACTIVE/PENDING/FAILED；存量历史行为 null） */
+        String status;
+
         /** 实际开始时间（历史行缺失时为 null） */
         Instant start;
 

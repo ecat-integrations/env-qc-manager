@@ -53,6 +53,18 @@ export function formatReportListValue(obj, key, index) {
 }
 
 /**
+ * 「成对名目 + 编号」组合格通用修法（标气来源及编号、仪器名称及编号两格同用）：
+ * 名目/编号两段各自 trim、滤掉空段与字面 null/undefined 段后以空格连接；
+ * 两段皆无效（含后端来源写占位「未设置」而编号缺席的形态）只出「未设置」，不再拼出「未设置 null」残缺串。
+ */
+export function formatGasSourceInfo(source, no) {
+  const parts = [source, no]
+    .map(v => (v === null || v === undefined ? '' : String(v).trim()))
+    .filter(v => v && v !== 'null' && v !== 'undefined');
+  return parts.length ? parts.join(' ') : '未设置';
+}
+
+/**
  * 取值分钟小字（HH:mm）：直接取后端 ISO 串自带的本地时间部分——偏移量随串自带（站点业务时区），
  * 不做任何浏览器时区换算、不引日期库；串为空或无偏移量（如 UTC Z 形态）返回空串，调用处不渲染小字。
  */

@@ -100,17 +100,18 @@ class QcmRecordServiceImplTest {
 
         Map<String, Object> result = (Map<String, Object>) parsed(rows.get(0)).get("result");
         assertEquals(0.9993, (Double) result.get("correlation"), 0d, "相关系数沿现状 4 位");
-        // 弹窗所有计算结果统一 3 位：slope/intercept/standardDeviation/relativeError 是 composer 裸 float 统计量，
-        // 前端已去除写死位数、只展示下发值，读出不修约则浮点长尾直达界面；原值仍在落库串与 SDK 路径（判定证据不动）
-        assertEquals(0.947, (Double) result.get("slope"), 0d,
-                "斜率读出修约（弹窗计算结果统一 3 位）");
+        // 弹窗计算指标读出修约：slope/intercept/standardDeviation/relativeError 是 composer 裸 float 统计量，
+        // 前端已去除写死位数、只展示下发值，读出不修约则浮点长尾直达界面；原值仍在落库串与 SDK 路径（判定证据不动）。
+        // 位数按统一配置源：斜率指标 2 位、浓度量纲键（standardDeviation 等）SO₂ 口径 2 位
+        assertEquals(0.95, (Double) result.get("slope"), 0d,
+                "斜率读出修约（指标 2 位）：0.94736842→0.95");
         assertEquals(2.346, (Double) result.get("intercept"), 0d,
                 "截距（ppb 量纲键）读出修约");
-        assertEquals(1.235, (Double) result.get("standardDeviation"), 0d,
-                "标准偏差（ppb 量纲键）读出修约");
-        assertEquals(-50.718, (Double) result.get("relativeError"), 0d,
+        assertEquals(1.23, (Double) result.get("standardDeviation"), 0d,
+                "标准偏差（ppb 量纲键）读出修约（SO₂ 口径 2 位）：1.2345678→1.23");
+        assertEquals(-50.7, (Double) result.get("relativeError"), 0d,
                 "相对误差（百分数键）读出修约");
-        assertEquals(80.457, (Double) ((List<?>) result.get("deviceValues")).get(0), 0d, "读数列表逐位修约");
+        assertEquals(80.46, (Double) ((List<?>) result.get("deviceValues")).get(0), 0d, "读数列表逐位修约（SO₂ 2 位）：80.4567→80.46");
         assertEquals(Boolean.TRUE, result.get("isPass"), "布尔判定不动");
         assertEquals(Boolean.TRUE, ((Map<String, Object>) parsed(rows.get(0)).get("statusMap")).get("isPass"),
                 "result 外的分支不动");
@@ -149,8 +150,8 @@ class QcmRecordServiceImplTest {
 
     /**
      * 详情弹窗渲染的浓度结果键全量修约：deviceStdGas（展示键，与兼容孪生键 devicesStdGas 同值同修约）、
-     * 人工核查读数 checkData（result 逐行 map）、精密度结果值 precision——原始浮点 3 位 HALF_EVEN 下发，
-     * null 保持 null；两键同值双写（EnvQualityControlTask 落库形态）不落双份展示差异。
+     * 人工核查读数 checkData（result 逐行 map）、精密度结果值 precision——原始浮点按统一配置源位数
+     * （浓度 SO₂ 口径 2 位）HALF_EVEN 下发，null 保持 null；两键同值双写（EnvQualityControlTask 落库形态）不落双份展示差异。
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -168,9 +169,9 @@ class QcmRecordServiceImplTest {
         Map<String, Object> root = parsed(shaped);
         assertEquals(0.35, ((Number) root.get("deviceStdGas")).doubleValue(), 0d, "展示键 deviceStdGas 修约");
         assertEquals(0.35, ((Number) root.get("devicesStdGas")).doubleValue(), 0d, "兼容孪生键同值同修约");
-        assertEquals(12.346, ((Number) root.get("precision")).doubleValue(), 0d, "精密度结果值修约");
-        assertEquals(40000.123, ((Number) ((List<Map<String, Object>>) root.get("result"))
-                .get(0).get("checkData")).doubleValue(), 0d, "人工核查读数逐行修约");
+        assertEquals(12.3, ((Number) root.get("precision")).doubleValue(), 0d, "精密度 RSD 百分比 1 位");
+        assertEquals(40000.12, ((Number) ((List<Map<String, Object>>) root.get("result"))
+                .get(0).get("checkData")).doubleValue(), 0d, "人工核查读数逐行修约（SO₂ 口径 2 位）：40000.12345→40000.12");
 
         assertNull(parsed(service.selectQcmRecordList(new QcmRecord()).get(1)).get("deviceStdGas"),
                 "占位 null 保持 null");
@@ -181,9 +182,9 @@ class QcmRecordServiceImplTest {
     }
 
     /**
-     * 设备系数与所减零点漂移的详情读出修约（AC4-04 展示面）：四个数值字段非 null 统一 3 位修约、
-     * 校准后未发生的 null 如实保留、文本字段不动；zeroResponsePpb 只在返回值上修约——
-     * 存储与 SDK 契约面保持原值；畸形 device_coeffs 读出回退原串并带 recordId 告警——
+     * 设备系数与所减零点漂移的详情读出修约（AC4-04 展示面）：四个数值字段非 null 按统一配置源位数
+     * （斜率指标 2 位、截距 3 位）修约、校准后未发生的 null 如实保留、文本字段不动；zeroResponsePpb
+     * 只在返回值上修约——存储与 SDK 契约面保持原值；畸形 device_coeffs 读出回退原串并带 recordId 告警——
      * 一条坏行不得让整个记录列表/导出 500（坏行可见、不拖垮整页；SDK 契约面维持硬抛）。
      */
     @Test
@@ -208,7 +209,7 @@ class QcmRecordServiceImplTest {
 
         QcmRecord shaped = service.selectQcmRecordDetailById(7L);
         Map<?, ?> coeff = (Map<?, ?>) JsonUtils.parseList(shaped.getDeviceCoeffs(), Object.class).get(0);
-        assertEquals(1.023, ((Number) coeff.get("slopeBefore")).doubleValue(), 0d, "校准前斜率修约 3 位");
+        assertEquals(1.02, ((Number) coeff.get("slopeBefore")).doubleValue(), 0d, "校准前斜率修约（指标 2 位）：1.02345→1.02");
         assertEquals(0.123, ((Number) coeff.get("interceptBefore")).doubleValue(), 0d, "校准前截距修约 3 位");
         assertNull(coeff.get("slopeAfter"), "校准后未发生 null 保持 null");
         assertNull(coeff.get("interceptAfter"), "校准后未发生 null 保持 null");
@@ -226,9 +227,9 @@ class QcmRecordServiceImplTest {
     }
 
     /**
-     * 稳定度轨迹读出塑形（与读数列表同口径展示）：轨迹评估项里 windowValues[] 逐元素与 p 按统一
-     * 3 位修约，atMinute 分钟串由 UTC ISO 改写为站点时区展示串（与记录列 @JsonFormat 同口径），
-     * elapsedSeconds/outcome/stable/statusesSummary 等其余键原样；
+     * 稳定度轨迹读出塑形（与读数列表同口径展示）：轨迹评估项里 windowValues[] 逐元素与 p（窗口样本
+     * 标准差，ppb 量纲）按 SO₂ 口径 2 位修约，atMinute 分钟串由 UTC ISO 改写为站点时区展示串
+     * （与记录列 @JsonFormat 同口径），elapsedSeconds/outcome/stable/statusesSummary 等其余键原样；
      * 只改读出展示，落库串与 SDK 原值路径不动；单条详情与列表两个读出口都经过。
      */
     @Test
@@ -263,8 +264,10 @@ class QcmRecordServiceImplTest {
         Map<String, Object> trace = (Map<String, Object>) ((Map<String, Object>) parsed(shaped).get("result"))
                 .get("deviceStability");
         Map<String, Object> evaluation = ((List<Map<String, Object>>) trace.get("evaluations")).get(0);
-        assertEquals(398.123, (Double) ((List<?>) evaluation.get("windowValues")).get(0), 0d, "窗口值逐元素 3 位修约");
-        assertEquals(0.084, (Double) evaluation.get("p"), 0d, "0.08371234 → 3 位 HALF_EVEN");
+        assertEquals(398.12, (Double) ((List<?>) evaluation.get("windowValues")).get(0), 0d,
+                "窗口值逐元素修约（SO₂ 口径 2 位）：398.123456789→398.12");
+        assertEquals(0.08, (Double) evaluation.get("p"), 0d,
+                "p 为窗口值样本标准差（ppb 量纲），SO₂ 口径 2 位：0.08371234→0.08");
         assertEquals("2026-12-07 08:05:00", evaluation.get("atMinute"),
                 "轨迹分钟读出为站点时区展示串（与记录列 @JsonFormat 同口径）");
         assertEquals(412, ((Number) trace.get("elapsedSeconds")).intValue(), "耗时秒原样");
@@ -275,7 +278,7 @@ class QcmRecordServiceImplTest {
         Map<String, Object> listEvaluation = ((List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) parsed(
                 service.selectQcmRecordList(new QcmRecord()).get(0)).get("result")).get("deviceStability"))
                 .get("evaluations")).get(0);
-        assertEquals(0.084, (Double) listEvaluation.get("p"), 0d, "列表读出口同塑形");
+        assertEquals(0.08, (Double) listEvaluation.get("p"), 0d, "列表读出口同塑形（p SO₂ 口径 2 位）");
     }
 
     /**

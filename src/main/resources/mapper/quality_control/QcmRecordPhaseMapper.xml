@@ -16,22 +16,24 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
                 typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
         <result property="endTime"    column="end_time"
                 typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
+        <result property="phaseStatus"    column="phase_status"    />
     </resultMap>
 
     <!-- 完成时一次性写入快照（§4.0）：阶段时间线全量批量落库 -->
     <insert id="insertBatch" parameterType="java.util.List">
         insert into qcm_record_phase
-        (record_id, seq, phase_code, phase_name, estimated_seconds, start_time, end_time)
+        (record_id, seq, phase_code, phase_name, estimated_seconds, start_time, end_time, phase_status)
         values
         <foreach item="item" collection="records" separator=",">
             (#{item.recordId}, #{item.seq}, #{item.phaseCode}, #{item.phaseName}, #{item.estimatedSeconds},
              #{item.startTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
-             #{item.endTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP})
+             #{item.endTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP},
+             #{item.phaseStatus,jdbcType=VARCHAR})
         </foreach>
     </insert>
 
     <select id="selectByRecordId" parameterType="Long" resultMap="QcmRecordPhaseResult">
-        select id, record_id, seq, phase_code, phase_name, estimated_seconds, start_time, end_time
+        select id, record_id, seq, phase_code, phase_name, estimated_seconds, start_time, end_time, phase_status
         from qcm_record_phase
         where record_id = #{recordId}
         order by seq asc

@@ -7,6 +7,9 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.util.AnalyzerOpe
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.LogicDeviceReportSupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMath;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcNumericRules;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -41,8 +44,19 @@ public final class ReportFormatSupport {
      * 舍入对象固定为 {@code Double.toString} 的十进制串（{@code BigDecimal.valueOf}），
      * HALF_EVEN 平局语义样例：12.3445→12.344、12.3455→12.346。
      */
-    public static final int DISPLAY_DECIMALS = 3;
-    public static final RoundingMode DISPLAY_ROUNDING = RoundingMode.HALF_EVEN;
+    /**
+     * 报告域默认浓度位数/舍入模式：派生自 composer 统一配置源（SO₂ 等 ppb 族口径）。
+     * 需要按气种分化的出口走 {@link ReportValue#reading}（CO 3 位 ppm）；百分比类走 {@link #PERCENT_DECIMALS}。
+     *
+     * @deprecated 位数真相源已迁至 composer {@code QcNumericRules}；新代码不要直引本常量，经 {@link ReportValue} 出口取位数。
+     */
+    @Deprecated
+    public static final int DISPLAY_DECIMALS = rules().concentrationDecimals("so2");
+    /** @deprecated 同 {@link #DISPLAY_DECIMALS}。 */
+    @Deprecated
+    public static final RoundingMode DISPLAY_ROUNDING = rules().roundingMode();
+    /** 百分比类指标（跨度漂移/RSD/D/η）统一位数（1 位）。 */
+    public static final int PERCENT_DECIMALS = rules().metricDecimals(QcMetric.SPAN_DRIFT_PERCENT);
 
     /** 相关系数展示位（记录详情读出的 correlation 与曲线 r 等）：沿现状 4 位，与 DISPLAY_DECIMALS 同处定义便于对照。 */
     public static final int CORRELATION_DECIMALS = 4;
@@ -249,9 +263,37 @@ public final class ReportFormatSupport {
         return isCoReportGas(gasTypeCode) ? ppb / 1000.0 : ppb;
     }
 
-    /** 统一修约原语：报告域一切给人看的数值经此收敛到 {@link #DISPLAY_DECIMALS} 位、{@link #DISPLAY_ROUNDING} 模式。 */
+    /** 报告域统一规则实例（composer 的单一配置源，进程内单例语义）。 */
+    public static QcNumericRules rules() {
+        return QcNumericRules.rules();
+    }
+
+    /**
+     * QCM 气种编码/名称 → composer 气种键（so2/co/no/o3）。NO₂ 在 composer 侧取 NOx 分析仪 NO 通道（既有归一）；
+     * PM10/PM2.5 非质控参数，报告浓度位数按 SO₂ 同口径。
+     */
+    public static String composerGasKey(String gasTypeCode) {
+        if (isCoReportGas(gasTypeCode)) return "co";
+        String n = ParameterEnum.getNameByCode(gasTypeCode);
+        if (n == null) n = String.valueOf(gasTypeCode);
+        switch (n.toUpperCase(Locale.ROOT)) {
+            case "SO2": return "so2";
+            case "NO2":
+            case "NO":
+            case "NOX": return "no";
+            case "O3": return "o3";
+            default: return "so2";
+        }
+    }
+
+    /** 统一修约原语：报告域一切给人看的数值经此按默认浓度位数、统一舍入模式收敛。 */
     public static double roundForDisplay(double v) {
-        return BigDecimal.valueOf(v).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING).doubleValue();
+        return QcMath.round(v, DISPLAY_DECIMALS, DISPLAY_ROUNDING);
+    }
+
+    /** 按气种位数修约（浓度类出口用）。 */
+    public static double roundForDisplay(double v, String gasTypeCode) {
+        return QcMath.round(v, rules().concentrationDecimals(composerGasKey(gasTypeCode)), DISPLAY_ROUNDING);
     }
 
     /** 报表浓度数值统一 3 位小数后去尾零；整数不补零，例如 {@code 40}、{@code 399.5}。 */
@@ -259,7 +301,7 @@ public final class ReportFormatSupport {
         if (Double.isNaN(v) || Double.isInfinite(v)) {
             return "";
         }
-        return BigDecimal.valueOf(v).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING).stripTrailingZeros().toPlainString();
+        return new BigDecimal(Double.toString(v)).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING).stripTrailingZeros().toPlainString();
     }
 
     /** 将 ppb 数值转为报表单元格：CO → {@code 40 ppm}，其余 → {@code 400 ppb}；经 {@link ReportValue} 派生，与机器值同源。 */
@@ -417,7 +459,9 @@ public final class ReportFormatSupport {
         }
         Double parsed = tryParseConcNumber(s);
         if (parsed != null) {
-            return formatConcDisplayNumber(parsed) + " %";
+            // 跨度漂移为百分比类指标：按 PERCENT_DECIMALS（1 位）修约，与机器值 percentMachineValue 同源
+            return new BigDecimal(Double.toString(parsed)).setScale(PERCENT_DECIMALS, DISPLAY_ROUNDING)
+                    .stripTrailingZeros().toPlainString() + " %";
         }
         return s + " %";
     }
@@ -540,16 +584,21 @@ public final class ReportFormatSupport {
 
     /** Float 源统一修约：以 {@code Float.toString} 的最短十进制串为舍入对象——不引入 double 二进制展开
      * 误差，HALF_EVEN 平局（如 0.8155 → 0.816）与展示串口径一致。 */
-    private static BigDecimal roundFloatSource(Float v) {
-        return new BigDecimal(v.toString()).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING);
+    private static BigDecimal roundFloatSource(Number v) {
+        return roundFloatSource(v, DISPLAY_DECIMALS);
     }
 
-    /** 相对标准偏差/平均相对误差展示：统一 3 位修约后补 {@code %}；无值为空串。 */
+    /** 以 Number 的最短十进制串为舍入对象按指定位数修约（Float 桥接不失真）。 */
+    private static BigDecimal roundFloatSource(Number v, int decimals) {
+        return new BigDecimal(v.toString()).setScale(decimals, DISPLAY_ROUNDING);
+    }
+
+    /** 相对标准偏差/平均相对误差展示：百分比类按 {@link #PERCENT_DECIMALS}（1 位）修约后补 {@code %}，与机器值同源；无值为空串。 */
     public static String formatRelativeStandardDeviationPercent(Float rsd) {
         if (rsd == null) {
             return "";
         }
-        return roundFloatSource(rsd).stripTrailingZeros().toPlainString() + " %";
+        return roundFloatSource(rsd, PERCENT_DECIMALS).stripTrailingZeros().toPlainString() + " %";
     }
 
     /** 指标 Map 中按候选 key 顺序取第一个非空值（兼容历史 JSON 字段名）。 */
@@ -570,7 +619,7 @@ public final class ReportFormatSupport {
         return v == null ? "" : String.valueOf(v);
     }
 
-    /** 百分比补尾：数值可解析按统一 3 位修约（与机器值同源），非数值文本原样补 {@code %}。 */
+    /** 百分比补尾：数值可解析按百分比位数（{@link #PERCENT_DECIMALS}，与机器值同源）修约，非数值文本原样补 {@code %}。 */
     public static String ensurePercentSuffix(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "";
@@ -580,15 +629,16 @@ public final class ReportFormatSupport {
             return s;
         }
         Double parsed = tryParseConcNumber(s);
-        return (parsed != null ? formatConcDisplayNumber(parsed) : s) + " %";
+        return (parsed != null ? new BigDecimal(Double.toString(parsed)).setScale(PERCENT_DECIMALS, DISPLAY_ROUNDING)
+                .stripTrailingZeros().toPlainString() : s) + " %";
     }
 
-    /** 转换效率展示：统一 3 位修约后补 {@code %}；无值为空串。 */
+    /** 转换效率展示：百分比类按 {@link #PERCENT_DECIMALS}（1 位）修约后补 {@code %}，与机器值同源；无值为空串。 */
     public static String formatEfficiencyPercent(Float f) {
         if (f == null) {
             return "";
         }
-        return roundFloatSource(f).stripTrailingZeros().toPlainString() + " %";
+        return roundFloatSource(f, PERCENT_DECIMALS).stripTrailingZeros().toPlainString() + " %";
     }
 
     /** 从「60 ppb」等字符串中抽出数值部分，便于再统一补单位。 */

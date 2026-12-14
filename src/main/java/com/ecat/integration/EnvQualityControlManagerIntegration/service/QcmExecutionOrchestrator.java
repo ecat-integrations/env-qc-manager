@@ -459,7 +459,8 @@ public class QcmExecutionOrchestrator {
                         row.get("estimatedSeconds") instanceof Number
                                 ? Integer.valueOf(((Number) row.get("estimatedSeconds")).intValue()) : null,
                         instantOrNull(row.get("startTimeMillis"), row.get("startTime")),
-                        instantOrNull(row.get("endTimeMillis"), row.get("endTime"))));
+                        instantOrNull(row.get("endTimeMillis"), row.get("endTime")),
+                        strOrNull(row.get("phaseStatus"))));
             }
         }
         List<ResultSnapshotWriter.KeyParamSnapshot> keyParams = new ArrayList<>();

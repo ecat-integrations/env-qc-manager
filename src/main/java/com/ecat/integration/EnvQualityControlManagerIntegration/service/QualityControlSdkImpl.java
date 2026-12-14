@@ -515,6 +515,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                         .phaseName(r.getPhaseName())
                         .estimatedSeconds(r.getEstimatedSeconds() != null
                                 ? Long.valueOf(r.getEstimatedSeconds()) : null)
+                        .status(r.getPhaseStatus())
                         .start(r.getStartTime())
                         .end(r.getEndTime())
                         .build());

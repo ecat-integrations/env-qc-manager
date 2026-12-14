@@ -424,7 +424,7 @@ class GenAccuracyReportTest {
 
     @Test
     void accuracyReport_machineKeys_andPercent() {
-        // 源值 relativeError=-2.3455 → 平局取偶 -2.346（前一位 5 为奇，进位；6 为偶）
+        // 源值 relativeError=-2.3455 → 百分比 1 位 HALF_EVEN 得 -2.3（第二位小数 4 → 舍）
         QcmRecord record = createAccuracyCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"slope\":0.992,"
@@ -444,23 +444,23 @@ class GenAccuracyReportTest {
         List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
         assertEquals(1, reports.size());
         Map<String, Object> c = reports.get(0).getReportData();
-        assertEquals("-2.346 %", c.get("average_relative_error"));
-        assertEquals(new BigDecimal("-2.346"), c.get("average_relative_error_num"));
+        assertEquals("-2.3 %", c.get("average_relative_error"));                        // 百分比 1 位：-2.3455→-2.3
+        assertEquals(new BigDecimal("-2.3"), c.get("average_relative_error_num"));      // percent() 1 位：-2.3455→-2.3
         assertEquals("%", c.get("average_relative_error_unit"));
-        // 列表机器键与展示列表等长逐位对应（期望由源值 50/150/300、49.5/148.2/297.8 按 3 位 HALF_EVEN 复算）
-        assertEquals(Arrays.asList(new BigDecimal("50.000"), new BigDecimal("150.000"), new BigDecimal("300.000")),
+        // 列表机器键与展示列表等长逐位对应（期望由源值 50/150/300、49.5/148.2/297.8 按 SO₂ 2 位 HALF_EVEN 复算）
+        assertEquals(Arrays.asList(new BigDecimal("50.00"), new BigDecimal("150.00"), new BigDecimal("300.00")),
                 c.get("gas_concentrations_input_num"));
         assertEquals(Arrays.asList("ppb", "ppb", "ppb"), c.get("gas_concentrations_input_unit"));
-        assertEquals(new BigDecimal("49.500"), ((List<?>) c.get("instrument_responses_num")).get(0));
-        assertEquals(new BigDecimal("148.200"), ((List<?>) c.get("instrument_responses_num")).get(1));
-        assertEquals(new BigDecimal("297.800"), ((List<?>) c.get("instrument_responses_num")).get(2));
-        // 曲线机器键：a/r 无量纲不配单位键；r=0.9985 平局取偶（前一位 8 为偶，不进位）
+        assertEquals(new BigDecimal("49.50"), ((List<?>) c.get("instrument_responses_num")).get(0));
+        assertEquals(new BigDecimal("148.20"), ((List<?>) c.get("instrument_responses_num")).get(1));
+        assertEquals(new BigDecimal("297.80"), ((List<?>) c.get("instrument_responses_num")).get(2));
+        // 曲线机器键：a/r 无量纲不配单位键；斜率按指标 2 位（0.992→0.99），r/截距按契约 3 位
         @SuppressWarnings("unchecked")
         Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
-        assertEquals(new BigDecimal("0.992"), curve.get("a_num"));
+        assertEquals(new BigDecimal("0.99"), curve.get("a_num"));                       // 斜率 2 位：0.992→0.99
         assertEquals(new BigDecimal("1.500"), curve.get("b_num"));
         assertEquals("ppb", curve.get("b_unit"));
-        assertEquals(new BigDecimal("0.998"), curve.get("r_num"));
+        assertEquals(new BigDecimal("0.998"), curve.get("r_num"));                      // 0.9985 平局取偶（前一位 8 为偶，不进位）
         assertFalse(curve.containsKey("a_unit"), "斜率无量纲不配单位键");
         assertFalse(curve.containsKey("r_unit"), "相关系数无量纲不配单位键");
     }

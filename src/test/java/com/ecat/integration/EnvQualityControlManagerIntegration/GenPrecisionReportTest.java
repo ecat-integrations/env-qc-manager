@@ -325,13 +325,14 @@ class GenPrecisionReportTest {
 
         Object rsdObj = reportData.get("relative_standard_deviation");
         assertTrue(String.valueOf(rsdObj).contains("%"));
-        assertEquals(1.25f, parsePercentCell(String.valueOf(rsdObj)), 0.01);
+        assertEquals("1.2 %", String.valueOf(rsdObj),
+                "precision 1.25 → 百分比 1 位 HALF_EVEN 平局取偶 1.2（HALF_UP 会得 1.3——区分点）");
     }
 
     @Test
     void precisionReport_machineKeys_unitArrayPerCell() {
         // 实读生成器：6 格同源——devicesStdGasFromMetrics 非空 → 每格 = 设备标气浓度（气体展示单位）；
-        // 期望由夹具源值独立复算：400 ppb → "400 ppb"/400.000；rsd 0.8155 → 平局取偶 0.816
+        // 期望由夹具源值独立复算：400 ppb → "400 ppb"/400.00（SO₂ 2 位）；rsd 0.8155 → 百分比 1 位 0.8
         QcmRecord record = createPrecisionCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"precision\":0.8155,"
@@ -355,13 +356,13 @@ class GenPrecisionReportTest {
         assertEquals(6, units.size());
         assertEquals(6, displays.size());
         for (int i = 0; i < 6; i++) {                                                 // 6 格全部 = 设备标气浓度 400 ppb
-            assertEquals(new BigDecimal("400.000"), nums.get(i), "格 " + i);
+            assertEquals(new BigDecimal("400.00"), nums.get(i), "格 " + i);           // SO₂ 2 位：400→400.00
             assertEquals("ppb", units.get(i), "格 " + i);
             assertEquals("400 ppb", displays.get(i), "格 " + i);
         }
-        assertEquals(new BigDecimal("0.816"), c.get("relative_standard_deviation_num"));
+        assertEquals(new BigDecimal("0.8"), c.get("relative_standard_deviation_num"));   // 百分比 1 位：0.8155→0.8
         assertEquals("%", c.get("relative_standard_deviation_unit"));
-        assertEquals("0.816 %", c.get("relative_standard_deviation"));
+        assertEquals("0.8 %", c.get("relative_standard_deviation"));                     // 1 位修约后去尾零
     }
 
     @Test
@@ -387,7 +388,7 @@ class GenPrecisionReportTest {
         List<BigDecimal> nums = (List<BigDecimal>) c.get("gas_concentrations_input_num");
         List<String> units = (List<String>) c.get("gas_concentrations_input_unit");
         for (int i = 0; i < 6; i++) {
-            assertEquals(new BigDecimal("400.000"), nums.get(i), "格 " + i);
+            assertEquals(new BigDecimal("400.00"), nums.get(i), "格 " + i);           // 档案对 concentration()：SO₂ 口径 2 位，400→400.00
             assertEquals("ppb", units.get(i), "格 " + i);
         }
         assertNull(c.get("relative_standard_deviation_num"));

@@ -3,7 +3,9 @@
     <div class="execution-log-dialog-content">
       <!-- 批 C：弹窗分两页——「执行阶段」承载原有全部内容；「过程展示」为执行中实时属性/秒级曲线
            与已完成 ADM 回放（详见 QcRecordProcessPanel）。默认停在执行阶段页。 -->
-      <el-tabs v-model="activeTab" class="qc-detail-tabs">
+      <!-- 页签栏吸顶（客户反馈：长页向下滚动后页签滚出视野、默认下划线式不够醒目）：
+           sticky 固定在弹窗滚动区顶部，卡片式高对比，字号字重高于正文区块标题 -->
+      <el-tabs v-model="activeTab" type="card" class="qc-detail-tabs">
         <el-tab-pane label="执行阶段" name="phase">
 
       <!-- ==== 概要 ==== -->
@@ -149,10 +151,12 @@
               <el-icon v-if="phase.state === 'active'" class="qc-phase-icon qc-phase-icon--spin"><Loading /></el-icon>
               <el-icon v-else-if="phase.state === 'failed'" class="qc-phase-icon qc-phase-icon--fail"><CircleClose /></el-icon>
               <el-icon v-else-if="phase.state === 'completed'" class="qc-phase-icon qc-phase-icon--done"><CircleCheck /></el-icon>
+              <el-icon v-else-if="phase.state === 'skipped'" class="qc-phase-icon qc-phase-icon--skipped"><Remove /></el-icon>
               <el-icon v-else class="qc-phase-icon qc-phase-icon--pending"><Clock /></el-icon>
             </template>
-            <div class="timeline-content" :class="{'current-phase': phase.state === 'active'}">
+            <div class="timeline-content" :class="{'current-phase': phase.state === 'active', 'skipped-phase': phase.state === 'skipped'}">
               <h4>{{ phase.phaseName || phase.displayName || '阶段' }}</h4>
+              <p v-if="phase.state === 'skipped'" class="phase-skipped">已跳过（该气体未进入此阶段）</p>
               <p v-if="phase.estimatedSeconds != null && phase.estimatedSeconds >= 0" class="phase-est">
                 预估：{{ formatEstimatedSeconds(phase.estimatedSeconds) }}
               </p>
@@ -238,7 +242,7 @@
 
 <script setup name="ExecutionLogDetailDialog">
 import { getCurrentInstance, nextTick, ref, computed } from 'vue';
-import { CircleCheck, CircleClose, Loading, Clock } from '@element-plus/icons-vue';
+import { CircleCheck, CircleClose, Loading, Clock, Remove } from '@element-plus/icons-vue';
 import { getRecords, getExecutionPhases } from '@/api/quality_control/records';
 import { useExecutionPolling } from '../../composables/useExecutionPolling';
 import QcRecordProcessPanel from './QcRecordProcessPanel.vue';
@@ -1399,9 +1403,38 @@ defineExpose({ open });
   overflow-y: auto;
 }
 
-/* tabs 分页：页签紧凑，内容区不再额外缩进 */
-.qc-detail-tabs :deep(.el-tabs__header) {
+/* 页签栏吸顶：随滚动固定在弹窗内容区顶部（背景不透明防内容透出）， z-index 压过时间线/表格。
+ * 不加 padding：组件库卡片页签栏是定高 40px（border-box）、页签项也 40px，靠 -1px 边距让项底与栏底线
+ * 重合；栏上一旦加 padding-top，内容区变矮、页签整体下移，底线就横在页签中间（2026-12-15 截图量测：
+ * 加 4px 后页签 61–100、底线 95）。
+ * 本文件的样式块是非 scoped 的全局 <style>，:deep() 在这里不是合法伪类、整条规则会被浏览器丢弃
+ * （2026-12-15 真栈 computed-style 实证：吸顶/字号/选中态全未生效）；只能写普通后代选择器。
+ * 选择器带上 .el-tabs--card > .el-tabs__header：组件库卡片式页签自带同形选择器（优先级 0,4,0），
+ * 不带这两级的覆写会被压掉（真栈截图实证：选中态仍是组件库默认蓝字白底）。 */
+.qc-detail-tabs.el-tabs--card > .el-tabs__header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   margin-bottom: 12px;
+  background: #fff;
+}
+
+/* 卡片式页签加大加粗：作为弹窗顶层主导航，视觉权重须高于正文区块标题（h5 16px/600）。
+ * 高度/行高不写死：本项目页签栏高 36px（组件库变量），写死 40px 会让选中页签的蓝底
+ * 越过页签栏底线 5px（2026-12-15 截图量测：白页签 60–95、蓝块 61–100）。 */
+.qc-detail-tabs.el-tabs--card > .el-tabs__header .el-tabs__item {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 0 22px;
+}
+.qc-detail-tabs.el-tabs--card > .el-tabs__header .el-tabs__item.is-active {
+  color: #fff;
+  background-color: #409eff;
+  border-bottom-color: #409eff;
+}
+.qc-detail-tabs.el-tabs--card > .el-tabs__header .el-tabs__nav {
+  border-radius: 6px 6px 0 0;
+  overflow: hidden;
 }
 
 .result-semantics-alert {
@@ -1524,6 +1557,21 @@ defineExpose({ open });
 
 .qc-phase-icon--pending {
   color: #c0c4cc;
+}
+
+.qc-phase-icon--skipped {
+  color: #909399;
+}
+
+.timeline-content.skipped-phase h4 {
+  color: #909399;
+  font-weight: 500;
+}
+
+.phase-skipped {
+  font-size: 12px;
+  color: #909399;
+  margin: 2px 0 0;
 }
 
 .phase-est,

@@ -35,6 +35,8 @@ class QcmRecordSnapshotMapperTest {
     private static final Path SQL = Paths.get("src/main/resources/db/migration-qcm/V4.0.0__init.sql");
     private static final Path INC_SQL =
         Paths.get("src/main/resources/db/migration-qcm/V4.1.0__qcm_minute_reading_coeffs_span_drift.sql");
+    private static final Path INC_SQL_4_2_0 =
+        Paths.get("src/main/resources/db/migration-qcm/V4.2.0__qcm_phase_status_quick_preset.sql");
     private static final Path RECORD_XML =
         Paths.get("src/main/resources/mapper/quality_control/QcmRecordMapper.xml");
 
@@ -60,7 +62,8 @@ class QcmRecordSnapshotMapperTest {
 
     /** 增量列：解析增量迁移的 ADD COLUMN &lt;col&gt;（P5 在同一文件追加的列自动纳入对账，无须再改本测试）。 */
     private List<String> incrementalColumns(String table) throws Exception {
-        String sql = new String(Files.readAllBytes(INC_SQL), StandardCharsets.UTF_8);
+        String sql = new String(Files.readAllBytes(INC_SQL), StandardCharsets.UTF_8)
+            + new String(Files.readAllBytes(INC_SQL_4_2_0), StandardCharsets.UTF_8);
         Matcher m = Pattern.compile("ALTER TABLE " + table + " ADD COLUMN (IF NOT EXISTS )?([a-z_]+)",
             Pattern.CASE_INSENSITIVE).matcher(sql);
         List<String> out = new ArrayList<>();
@@ -102,10 +105,12 @@ class QcmRecordSnapshotMapperTest {
 
     @Test
     void snapshotSubEntityFieldsMatchDdlColumns() throws Exception {
-        assertEquals(ddlColumns("qcm_record_phase").size(), 8);
-        assertEquals(fieldNames(Class.forName(
+        // 阶段表：V4.0.0 基线 8 列 + V4.2.0 增量 phase_status = domain 9 字段
+        int phaseDdl = ddlColumns("qcm_record_phase").size() + incrementalColumns("qcm_record_phase").size();
+        assertEquals(9, phaseDdl);
+        assertEquals(phaseDdl, fieldNames(Class.forName(
             "com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecordPhase"),
-            java.util.Collections.emptySet()).size(), 8);
+            java.util.Collections.emptySet()).size());
         assertEquals(ddlColumns("qcm_record_key_param").size(), 7);
         assertEquals(fieldNames(Class.forName(
             "com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecordKeyParam"),

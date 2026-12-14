@@ -147,6 +147,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import * as echarts from 'echarts';
 import { getAdmHistory, getLiveProcess } from '@/api/quality_control/records';
 import QcReplayChartGrid from './QcReplayChartGrid.vue';
+import { roundDecimalString, roundDecimalToNumber, ROUNDING_MODES } from './concentrationRounding.js';
 
 /**
  * 质控记录详情「过程展示」tab：
@@ -157,7 +158,9 @@ import QcReplayChartGrid from './QcReplayChartGrid.vue';
  *   直调 ADM REST /adm-monitor/history（unit=custom：浓度参数按 HISTORY 展示单位偏好换算为体积单位
  *   ppb/ppm，与校准标准值单位同口径；状态参数无偏好行时后端保底原生单位），时间窗＝任务起止 ±15 分钟，
  *   粒度 minute。表格/曲线双视图共用同一份查询结果——表格为横表、曲线为每参数一张小图（QcReplayChartGrid），
- *   污染参数（MONITOR）列序/图序均在最前（orderReplayResult）。
+ *   污染参数（MONITOR）列序/图序均在最前（orderReplayResult）。浓度列在 ADM 历史响应处理步按
+ *   live_process 载荷（concentrationDecimals/roundingMode，真相源=统一配置源）修约——ADM 原串固定
+ *   3 位口径，前端不落默认位数，规则/数据破裂走 replayError 告警条（concentrationRounding.js）。
  * - 分析仪解析失败 → 显式提示后端 reason，不静默降级。
  *
  * 生命周期：active=false（tab 切走）暂停轮询；row.id 变化（换记录/弹窗重开）重置全部状态；
@@ -717,8 +720,17 @@ async function loadReplay() {
         Array.isArray(res.data.columns) ? res.data.columns : [],
         Array.isArray(res.data.rows) ? res.data.rows : []
       );
-      replayColumns.value = ordered.columns;
-      replayRows.value = ordered.rows;
+      try {
+        // 浓度修约在响应处理步一次完成，渲染期只读 display/num；规则缺键/非法、浓度值非十进制串、
+        // UNNECESSARY 需舍入 → 面板既定错误通道（与 ADM 请求失败同一告警条），表格/曲线不再渲染
+        const decorated = decorateReplayCells(ordered.columns, ordered.rows);
+        replayColumns.value = decorated.columns;
+        replayRows.value = decorated.rows;
+      } catch (e) {
+        replayError.value = (e && e.message) || String(e);
+        replayColumns.value = [];
+        replayRows.value = [];
+      }
     } else {
       replayError.value = 'ADM 历史数据查询失败：' + ((res && res.msg) || '未知错误');
       replayColumns.value = [];
@@ -752,9 +764,77 @@ function formatBucketShort(bucket) {
 }
 
 /**
+ * 回放浓度修约规则的唯一出口（仅 ADM 历史响应处理步调用，渲染期不碰规则）：回放数据源是 ADM
+ * 历史接口，cell.value 是 ADM 格式化的字符串（固定 3 位口径，如 "15.123"），而浓度小数位的
+ * 真相源是统一配置源（CO=ppm 3 位、SO₂/NO₂/NO/NOx/O₃=ppb 2 位、HALF_EVEN），由后端经
+ * live_process 载荷带出（concentrationDecimals/roundingMode）。前端不落默认位数；缺键/值非法=
+ * 前后端同 jar 契约破裂，显式抛错由 loadReplay 送 replayError 告警条（不吞）。
+ */
+function replayConcentrationRules() {
+  if (!payload.value) {
+    // 极端时序（处理 ADM 响应时轮询载荷未到）：不猜位数，走同一错误通道
+    throw new Error('live_process 载荷未就绪，无法确定浓度修约规则');
+  }
+  const decimals = payload.value.concentrationDecimals;
+  const roundingMode = payload.value.roundingMode;
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new Error('live_process 载荷缺浓度修约规则：concentrationDecimals 非法（' + String(decimals) + '）');
+  }
+  if (!ROUNDING_MODES.includes(roundingMode)) {
+    throw new Error('live_process 载荷缺浓度修约规则：roundingMode 非法（' + String(roundingMode) + '）');
+  }
+  return { decimals, mode: roundingMode };
+}
+
+/** 浓度列判定：HISTORY 展示单位偏好换算出的体积单位（ppb/ppm）才是浓度列；状态参数原生单位不修约 */
+function isConcentrationUnit(unit) {
+  return unit === 'ppb' || unit === 'ppm';
+}
+
+/**
+ * 回放 cell 修约装饰（ADM 历史响应处理步一次完成，loadReplay 捕获本步抛错送 replayError）：
+ * 浓度列（ppb/ppm）cell 增补 display（roundDecimalString 去尾零表格串）与 num（roundDecimalToNumber
+ * 曲线数值），原 value 原样保留供排障；非浓度列 display=String(value)、num=parseFloat（无效→null
+ * 跳点），展示行为与修约接线前一致。规则整步只读一次（严格校验）；浓度值非十进制串、UNNECESSARY
+ * 需舍入也在此抛出——不是吞异常，是送到面板既定错误通道，表格/曲线不再渲染。
+ */
+function decorateReplayCells(columns, rows) {
+  const { decimals, mode } = replayConcentrationRules();
+  const concByCol = columns.map(col => isConcentrationUnit(col?.unit));
+  return {
+    columns,
+    rows: rows.map(row => ({
+      ...row,
+      cells: (row.cells || []).map((cell, ci) => decorateReplayCell(cell, concByCol[ci], decimals, mode))
+    }))
+  };
+}
+
+/** 单 cell 装饰：空/缺值 display=null、num=null（下游落 '—'/跳点）；cell 缺席原样透传 */
+function decorateReplayCell(cell, isConc, decimals, mode) {
+  if (cell == null) {
+    return cell;
+  }
+  const raw = cell.value;
+  if (raw === null || raw === undefined || raw === '') {
+    return { ...cell, display: null, num: null };
+  }
+  if (isConc) {
+    return {
+      ...cell,
+      display: roundDecimalString(String(raw), decimals, mode),
+      num: roundDecimalToNumber(String(raw), decimals, mode)
+    };
+  }
+  const num = parseFloat(raw);
+  return { ...cell, display: String(raw), num: Number.isFinite(num) ? num : null };
+}
+
+/**
  * 曲线视图数据：每参数一条序列（图序=表格列序，污染参数图自然排最前）。
- * 行倒序（最新在前）翻转成时间升序画线；cell.value 是字符串（如 "15.500"）→ parseFloat，
- * NaN/缺值置 null 跳点（不猜）；非 NORMAL 桶标 abnormal 供小图打红点。
+ * 行倒序（最新在前）翻转成时间升序画线；cell.num 由 ADM 响应处理步装饰（decorateReplayCells：
+ * 浓度列修约后转数值、其余列 parseFloat），渲染期只读结果不再碰规则、不再抛错；
+ * null=缺值/无效，置 null 跳点（不猜）；非 NORMAL 桶标 abnormal 供小图打红点。
  */
 const replayChartSeries = computed(() => {
   const cols = replayColumns.value;
@@ -768,8 +848,8 @@ const replayChartSeries = computed(() => {
     unit: col.unit || '',
     points: rowsAsc.map(row => {
       const cell = (row.cells || [])[ci];
-      const raw = cell == null ? null : cell.value;
-      const num = (raw === null || raw === undefined || raw === '') ? NaN : parseFloat(raw);
+      // num 已在 ADM 响应处理步装饰（decorateReplayCells），渲染期只读；null 经 Number.isFinite 判 false 跳点
+      const num = cell == null ? null : cell.num;
       const tags = cellAbnormalTags(cell);
       return {
         time: formatBucketShort(row.bucket),
@@ -832,12 +912,15 @@ function formatBucket(bucket) {
   return formatMillis(new Date(bucket).getTime());
 }
 
-/** 回放 cell 值：null=该序列该时刻无数据 */
+/**
+ * 回放 cell 值：display=null（含 cell 缺席）→ '—'（该序列该时刻无数据）；表格文本已在
+ * ADM 响应处理步修约装饰（decorateReplayCells），渲染期只读结果、不碰规则、不抛错。
+ */
 function cellValueText(cell) {
-  if (cell == null || cell.value === null || cell.value === undefined || cell.value === '') {
+  if (cell == null || cell.display == null) {
     return '—';
   }
-  return String(cell.value);
+  return cell.display;
 }
 
 /** 回放 cell 非 NORMAL 标记（history 契约：后端已滤 NORMAL 只剩非正常中文标记，空表=正常桶或 avg 缺失；

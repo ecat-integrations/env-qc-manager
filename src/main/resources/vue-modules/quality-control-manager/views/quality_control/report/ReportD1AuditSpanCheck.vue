@@ -7,13 +7,13 @@
       <tbody>
       <tr>
         <td>仪器名称及编号</td>
-        <td colspan="2">{{ reportData.instrument_info.instrument_name + " " + reportData.instrument_info.instrument_no }}</td>
+        <td colspan="2">{{ formatGasSourceInfo(reportData.instrument_info.instrument_name, reportData.instrument_info.instrument_no) }}</td>
         <td>校准日期</td>
         <td colspan="2">{{reportData.instrument_info.report_date }}</td>
       </tr>
       <tr>
         <td>标气来源及编号</td>
-        <td colspan="2">{{ reportData.instrument_info.gas_source + " " + reportData.instrument_info.gas_no }}</td>
+        <td colspan="2">{{ formatGasSourceInfo(reportData.instrument_info.gas_source, reportData.instrument_info.gas_no) }}</td>
         <td>标气浓度</td>
         <td colspan="2">{{ formatReportValue(reportData.instrument_info, 'gas_concentration') }}</td>
       </tr>
@@ -89,7 +89,7 @@
 <script setup>
 import { computed, defineProps } from 'vue';
 import { formatReportRemarkDisplay } from './formatReportRemarkDisplay.js';
-import { formatReportValue } from './formatReportValue.js';
+import { formatReportValue, formatGasSourceInfo } from './formatReportValue.js';
 
 const props = defineProps({
   reportData: {

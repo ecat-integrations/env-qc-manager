@@ -150,6 +150,7 @@ public class ResultSnapshotWriter {
                 r.setEstimatedSeconds(p.getEstimatedSeconds());
                 r.setStartTime(p.getStart());
                 r.setEndTime(p.getEnd());
+                r.setPhaseStatus(p.getStatus());
                 phaseRows.add(r);
             }
             phaseMapper.insertBatch(phaseRows);
@@ -321,6 +322,22 @@ public class ResultSnapshotWriter {
         Integer estimatedSeconds;
         Instant start;
         Instant end;
+        /** 执行状态（composer 枚举名）；缺位=null 落库，读侧回退推导 */
+        String status;
+
+        /** 兼容构造：无显式状态（存量/测试用），status=null。 */
+        public PhaseSnapshot(String code, String name, Integer estimatedSeconds, Instant start, Instant end) {
+            this(code, name, estimatedSeconds, start, end, null);
+        }
+
+        public PhaseSnapshot(String code, String name, Integer estimatedSeconds, Instant start, Instant end, String status) {
+            this.code = code;
+            this.name = name;
+            this.estimatedSeconds = estimatedSeconds;
+            this.start = start;
+            this.end = end;
+            this.status = status;
+        }
     }
 
     /** 关键参数快照（keyParametersSnapshot 元素）；unit 可空（快照行可能把单位并入 value 呈现）。 */

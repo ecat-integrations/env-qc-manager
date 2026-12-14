@@ -9,7 +9,9 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -97,7 +99,7 @@ public final class QualityControlExecutionPhasePayload {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> phasesFromPersistedTimelines(String executionLog, Integer executionStatus) {
+    static List<Map<String, Object>> phasesFromPersistedTimelines(String executionLog, Integer executionStatus) {
         List<Map<String, Object>> out = new ArrayList<>();
         Map<String, Object> root = QualityControlExecutionLogHelper.parseRootMap(executionLog);
         Object raw = root.get(QualityControlExecutionLogHelper.QC_PHASE_TIMELINES_KEY);
@@ -133,18 +135,42 @@ public final class QualityControlExecutionPhasePayload {
             if (emillis != null) {
                 row.put("endTimeMillis", toLong(emillis));
             }
-            String state;
-            if (row.containsKey("startTimeMillis") && row.containsKey("endTimeMillis")) {
-                state = "completed";
-            } else if (row.containsKey("startTimeMillis")) {
-                state = failed ? "failed" : "active";
-            } else {
-                state = "pending";
-            }
-            row.put("state", state);
+            row.put("state", resolveState(src, row, failed));
             out.add(row);
         }
         return out;
+    }
+
+    private static final Map<String, String> STATE_BY_STATUS;
+    static {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("COMPLETED", "completed");
+        m.put("SKIPPED", "skipped");
+        m.put("ACTIVE", "active");
+        m.put("PENDING", "pending");
+        m.put("FAILED", "failed");
+        STATE_BY_STATUS = Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * 阶段 state：优先取显式 {@code phaseStatus}（composer 逐气分发，SKIPPED 不得被时间戳推导覆盖）；
+     * 存量记录缺该键回退按时间戳推导（双时间戳 completed / 有始无终 active 或 failed / 双空 pending）。
+     */
+    private static String resolveState(Map<String, Object> src, Map<String, Object> row, boolean failed) {
+        Object status = src.get("phaseStatus");
+        if (status instanceof String) {
+            String mapped = STATE_BY_STATUS.get(((String) status).trim().toUpperCase(Locale.ROOT));
+            if (mapped != null) {
+                return mapped;
+            }
+        }
+        if (row.containsKey("startTimeMillis") && row.containsKey("endTimeMillis")) {
+            return "completed";
+        }
+        if (row.containsKey("startTimeMillis")) {
+            return failed ? "failed" : "active";
+        }
+        return "pending";
     }
 
     private static Map<String, Object> baseRow(String phaseCode, String phaseName, int estimatedSeconds) {

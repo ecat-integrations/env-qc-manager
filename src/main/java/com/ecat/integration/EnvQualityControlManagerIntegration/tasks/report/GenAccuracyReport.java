@@ -184,10 +184,10 @@ public class GenAccuracyReport extends ReportGenerator {
         calibrationCurve.put("b", formatPpbInterceptForDisplay(report.getB(), gasCode));
         calibrationCurve.put("r", report.getR());
         // 曲线机器键：a/r 无量纲不配单位键；b 与展示串同一换算源（CO 已 ÷1000），单位键随展示口径
-        calibrationCurve.put("a_num", parseCurveNumber(report.getA()));
+        calibrationCurve.put("a_num", parseCurveNumber(report.getA(), com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_SLOPE));
         calibrationCurve.put("b_num", curveInterceptNumber(report.getB(), gasCode));
         calibrationCurve.put("b_unit", reportConcUnitKey(gasCode));
-        calibrationCurve.put("r_num", parseCurveNumber(report.getR()));
+        calibrationCurve.put("r_num", parseCurveNumber(report.getR(), com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_CORRELATION));
         reportContent.put("calibration_curve", calibrationCurve);
 
         Float relF = convertToFloat(report.getAverageRelativeError());
@@ -219,22 +219,23 @@ public class GenAccuracyReport extends ReportGenerator {
         return machine;
     }
 
-    /** 曲线无量纲系数（斜率 a / 相关系数 r）机器值：可解析按统一 3 位修约，否则 null（不配单位键）。 */
-    private static BigDecimal parseCurveNumber(String raw) {
+    /** 曲线无量纲系数机器值：按指标位数修约（斜率 a 2 位、相关系数 r 3 位——配置源 QcNumericRules），否则 null（不配单位键）。 */
+    private static BigDecimal parseCurveNumber(String raw, com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric metric) {
         if (raw == null || raw.trim().isEmpty()) {
             return null;
         }
         try {
-            return BigDecimal.valueOf(Double.parseDouble(raw.trim()))
-                    .setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING);
+            return new BigDecimal(Double.parseDouble(raw.trim()) + "")
+                    .setScale(ReportFormatSupport.rules().metricDecimals(metric), DISPLAY_ROUNDING);
         } catch (NumberFormatException e) {
             return null;
         }
     }
 
-    /** 曲线截距 b 机器值：与展示串同一换算源（ppbInterceptReportNumber，CO 已 ÷1000）再统一修约。 */
+    /** 曲线截距 b 机器值：与展示串同一换算源（ppbInterceptReportNumber，CO 已 ÷1000）再按 CURVE_INTERCEPT（3 位）修约。 */
     private static BigDecimal curveInterceptNumber(String raw, String gasTypeCode) {
         Double v = ppbInterceptReportNumber(raw, gasTypeCode);
-        return v != null ? BigDecimal.valueOf(v).setScale(DISPLAY_DECIMALS, DISPLAY_ROUNDING) : null;
+        return v != null ? new BigDecimal(Double.toString(v))
+                .setScale(ReportFormatSupport.rules().metricDecimals(com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_INTERCEPT), DISPLAY_ROUNDING) : null;
     }
 }

@@ -146,7 +146,7 @@ final class ComposerExecutionBridge {
             for (QcmRecord record : records) {
                 if (gasSubResults != null) {
                     dispatchMultiGasRow(owner, record, gasSubResults.get(record.getId()),
-                            result.getPhaseRecords(), formatter, logParams, qcEnum, executorMap,
+                            formatter, logParams, qcEnum, executorMap,
                             flowStartMillis, targetAnalyzerMissing, calibratorMissing);
                     continue;
                 }
@@ -300,16 +300,21 @@ final class ComposerExecutionBridge {
     /**
      * multi 单行台账分发：该气子结果独立判终态——出局线（status==null && isException，勿用
      * 枚举比较判定）走 stub 落 FAILED+原因，他行互不拖累；正常线按 isPass 落 SUCCESS（标准
-     * 质控语义：完成即 SUCCESS，未通过也 SUCCESS）。子结果共享信封级 phaseRecords（时间线
-     * 唯一事实源），logParams 的 parameter/gas 指向本行气种。信封级降级缺失标记对批内各行
-     * 同真，沿用单结果路径的留痕语义。
+     * 质控语义：完成即 SUCCESS，未通过也 SUCCESS）。逐气时间线由 composer 在链尾分发
+     * （共享阶段原样 + 该气 calibration 行按是否进过校准子集给 COMPLETED/SKIPPED）；
+     * 多气类型下子结果无逐气时间线属契约破裂，显式报错留痕，不再回退为信封共享表（旧回退
+     * 使未校准气体的「自动校准」显示已完成）。logParams 的 parameter/gas 指向本行气种。
+     * 信封级降级缺失标记对批内各行同真，沿用单结果路径的留痕语义。
      */
     private static void dispatchMultiGasRow(QcmExecutionOrchestrator owner, QcmRecord record, CheckResult sub,
-                                            List<PhaseExecutionRecord> sharedPhaseRecords, QcResultFormatter formatter,
+                                            QcResultFormatter formatter,
                                             Map<String, Object> logParams, QualityControlTypeEnum qcEnum,
                                             Map<Long, Object> executorMap, long flowStartMillis,
                                             boolean targetAnalyzerMissing, boolean calibratorMissing) {
-        sub.setPhaseRecords(sharedPhaseRecords);
+        if (sub.getPhaseRecords() == null || sub.getPhaseRecords().isEmpty()) {
+            throw new IllegalStateException("multi 信封子结果缺逐气阶段时间线（composer 契约破裂，须 ≥5.1.0）：recordId="
+                    + record.getId() + " gas=" + record.getParameter());
+        }
         Map<String, Object> rowParams = new LinkedHashMap<>(logParams);
         String parameterName = ParameterEnum.getNameByCode(record.getParameter());
         rowParams.put("parameter", parameterName);

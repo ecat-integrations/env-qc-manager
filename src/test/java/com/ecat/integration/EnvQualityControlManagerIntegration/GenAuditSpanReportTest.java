@@ -98,18 +98,18 @@ class GenAuditSpanReportTest {
         Map<String, Object> c = reports.get(0).getReportData();
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
         assertEquals("40 ppm", info.get("gas_concentration"));
-        assertEquals(new BigDecimal("40.000"), info.get("gas_concentration_num"));
+        assertEquals(new BigDecimal("40.00"), info.get("gas_concentration_num"));        // 档案对 concentration()：SO₂ 口径 2 位，40→40.00
         assertEquals("ppm", info.get("gas_concentration_unit"));
         assertEquals("50ppm", c.get("full_span"));
-        assertEquals(new BigDecimal("50.000"), c.get("full_span_num"));
+        assertEquals(new BigDecimal("50.00"), c.get("full_span_num"));  // CO 满量程常量经 concentration()=默认浓度位数 2 位，与 SO2 侧 500.00 同规则
         assertEquals("ppm", c.get("full_span_unit"));
         List<Map<String, Object>> pts = (List<Map<String, Object>>) c.get("calibration_points");
         assertEquals(1, pts.size());
         assertEquals("40 ppm", pts.get(0).get("check_concentration"));
-        assertEquals(new BigDecimal("40.000"), pts.get(0).get("check_concentration_num"));
+        assertEquals(new BigDecimal("40.00"), pts.get(0).get("check_concentration_num"));         // 设定值 concentration()：2 位，40→40.00
         assertEquals("ppm", pts.get(0).get("check_concentration_unit"));
         assertEquals("40 ppm", pts.get(0).get("standard_concentration"));
-        assertEquals(new BigDecimal("40.000"), pts.get(0).get("standard_concentration_num"));
+        assertEquals(new BigDecimal("40.00"), pts.get(0).get("standard_concentration_num"));      // 设定值 concentration()：2 位，40→40.00
         assertEquals("ppm", pts.get(0).get("standard_concentration_unit"), "设定浓度单位词随 CO 展示口径 ppm");
         assertEquals("40 ppm", pts.get(0).get("check_data"));
         assertEquals(new BigDecimal("40.000"), pts.get(0).get("check_data_num"));

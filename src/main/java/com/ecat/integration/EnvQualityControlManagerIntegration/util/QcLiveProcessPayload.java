@@ -105,6 +105,11 @@ public final class QcLiveProcessPayload {
         out.put("analyzer", analyzerIdentity(record, entryId));
         out.put("analyzerReason", null);
         out.put("curveUnit", curveUnitText);
+        // 回放态前端直调 ADM 历史接口（字符串原样，3 位口径）：浓度列的展示位数与舍入模式由统一配置源
+        // 经本载荷带出，前端只在展示边界按此修约——位数真相源不下放。只依赖气种，故在 ADM 缺席/
+        // 目录为空等早退路径之前落键：那些路径下回放态仍可达，缺键即前端契约破裂
+        out.put("concentrationDecimals", ReportFormatSupport.rules().concentrationDecimals(composerGasKey));
+        out.put("roundingMode", ReportFormatSupport.rules().roundingMode().name());
 
         AirDeviceDataSdk sdk = null;
         try {
@@ -144,7 +149,7 @@ public final class QcLiveProcessPayload {
         if (isExecuting(record.getExecutionStatus())) {
             putSeries(out, sdk, catalog, composerGasKey, record, targetUnitFullKey);
         }
-        out.put("attrs", snapshotAttrs(sdk, catalog, composerGasKey, targetUnitFullKey));
+        out.put("attrs", snapshotAttrs(sdk, catalog, composerGasKey, gasCode, targetUnitFullKey));
         out.put("attrsReason", null);
         putMarkLine(out, record, targetUnit, curveUnitText);
         return out;
@@ -203,7 +208,8 @@ public final class QcLiveProcessPayload {
      * 与目录 join——kind/displayName 来自元数据；无行参数（从未上报）给 null 值行，如实缺席不猜。
      */
     private static List<Map<String, Object>> snapshotAttrs(AirDeviceDataSdk sdk, List<SdkParamMeta> catalog,
-                                                           String composerGasKey, String targetUnitFullKey) {
+                                                           String composerGasKey, String gasCode,
+                                                           String targetUnitFullKey) {
         Map<String, SdkSampleRow> latestByAttr = new HashMap<>();
         for (SdkSampleRow row : sdk.queryLatest(paramKeys(catalog), targetUnitFullKey)) {
             latestByAttr.put(row.getAttrId(), row);
@@ -216,10 +222,11 @@ public final class QcLiveProcessPayload {
             row.put("name", displayNameOf(meta));
             row.put("kind", meta.getParamKind() != null ? meta.getParamKind().name() : null);
             row.put("isMain", composerGasKey.equals(meta.getAttrId()));
-            // value 与曲线 points.v 同型（number/null，契约冻结）：SDK valueNum 经统一 3 位修约——
-            // 后端单点修约，前端面板与回放曲线只展示；常量与报告机器值同源（ReportFormatSupport.DISPLAY_DECIMALS）
+            // value 与曲线 points.v 同型（number/null，契约冻结）：SDK valueNum 按记录气种的浓度位数修约
+            // （CO 取数即 ppm 3 位、其余 ppb 2 位，位数来自 composer 统一配置源）——后端单点修约，
+            // 前端面板与回放曲线只展示
             row.put("value", latest != null && latest.getValueNum() != null
-                    ? ReportFormatSupport.roundForDisplay(latest.getValueNum()) : null);
+                    ? ReportFormatSupport.roundForDisplay(latest.getValueNum(), gasCode) : null);
             row.put("unit", latest != null ? shortUnitName(latest.getUnit()) : null);
             // 标记数组原样透传（NORMAL/OVER_UPPER_LIMIT...），前端只展示有无异常，不在本层概括
             row.put("statuses", latest != null ? latest.getStatuses() : null);
@@ -270,9 +277,9 @@ public final class QcLiveProcessPayload {
             for (SdkSampleRow row : paramRows) {
                 Map<String, Object> point = new LinkedHashMap<>();
                 point.put("t", row.getDataTime() != null ? row.getDataTime().toEpochMilli() : null);
-                // 与 attrs.value 同型同修约（后端单点修约，前端只展示）；null 位保持 null（契约冻结）
+                // 与 attrs.value 同型同修约（按记录气种位数；后端单点修约，前端只展示）；null 位保持 null（契约冻结）
                 point.put("v", row.getValueNum() != null
-                        ? ReportFormatSupport.roundForDisplay(row.getValueNum()) : null);
+                        ? ReportFormatSupport.roundForDisplay(row.getValueNum(), record.getParameter()) : null);
                 points.add(point);
             }
             Map<String, Object> s = new LinkedHashMap<>();

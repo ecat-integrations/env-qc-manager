@@ -41,4 +41,7 @@ public class QcmRecordPhase {
     /** 阶段结束时间（完成时冻结） */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private Instant endTime;
+
+    /** 阶段执行状态（composer PhaseExecutionStatus 枚举名）；存量 NULL=按起止时间推导 */
+    private String phaseStatus;
 }

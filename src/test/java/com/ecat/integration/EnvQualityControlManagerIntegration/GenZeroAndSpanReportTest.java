@@ -319,7 +319,8 @@ class GenZeroAndSpanReportTest {
     @Test
     void reportContent_carriesMachineValuesBesideDisplayStrings() {
         // SO2 零点记录（deviceValue=0.35, stdValue=0, resultValue=0.35）+ 跨度记录
-        // （档案浓度 400ppb、deviceValue=398.7654、resultValue=-0.30865）；期望值由源值按 3 位 HALF_EVEN 独立复算
+        // （档案浓度 400ppb、deviceValue=398.7654、resultValue=-0.30865）；
+        // 期望值由源值按气种/指标位数（composer 统一配置源：SO₂ 浓度 2 位、百分比 1 位）HALF_EVEN 独立复算
         QcmRecord zero = createZeroCheckRecord("1");
         zero.setExecutionLog("{"
                 + "\"resultValue\":0.35,"
@@ -349,22 +350,22 @@ class GenZeroAndSpanReportTest {
         Map<String, Object> content = reports.get(0).getReportData();
         Map<String, Object> info = (Map<String, Object>) content.get("instrument_info");
         assertEquals("400 ppb", info.get("gas_concentration"));
-        assertEquals(new BigDecimal("400.000"), info.get("gas_concentration_num"));
+        assertEquals(new BigDecimal("400.00"), info.get("gas_concentration_num"));   // 档案对 concentration()：SO₂ 口径 2 位，400→400.00
         assertEquals("ppb", info.get("gas_concentration_unit"));
         List<Map<String, Object>> pts = (List<Map<String, Object>>) content.get("calibration_points");
         assertEquals("0.35 ppb", pts.get(0).get("display_value"));
-        assertEquals(new BigDecimal("0.350"), pts.get(0).get("display_value_num"));
+        assertEquals(new BigDecimal("0.35"), pts.get(0).get("display_value_num"));   // SO₂ 2 位：0.35→0.35
         assertEquals("ppb", pts.get(0).get("display_value_unit"));
-        assertEquals("398.765 ppb", pts.get(1).get("display_value"));
-        assertEquals(new BigDecimal("398.765"), pts.get(1).get("display_value_num"));
+        assertEquals("398.77 ppb", pts.get(1).get("display_value"));                 // SO₂ 2 位：398.7654→398.77
+        assertEquals(new BigDecimal("398.77"), pts.get(1).get("display_value_num")); // SO₂ 2 位：398.7654→398.77
         assertEquals("500ppb", content.get("full_span"));
-        assertEquals(new BigDecimal("500.000"), content.get("full_span_num"));
+        assertEquals(new BigDecimal("500.00"), content.get("full_span_num"));        // 满量程常量机器值走 concentration()：SO₂ 口径 2 位，500→500.00
         assertEquals("ppb", content.get("full_span_unit"));
-        assertEquals("-0.309 %", content.get("span_80_drift_result"));
-        assertEquals(new BigDecimal("-0.309"), content.get("span_80_drift_result_num"));
+        assertEquals("-0.3 %", content.get("span_80_drift_result"));  // 跨度漂移百分比 1 位，与机器值 -0.3 同源
+        assertEquals(new BigDecimal("-0.3"), content.get("span_80_drift_result_num"));   // 百分比 1 位：-0.30865→-0.3
         assertEquals("%", content.get("span_80_drift_result_unit"));
         assertEquals("0.35 ppb", content.get("zero_drift_result"));
-        assertEquals(new BigDecimal("0.350"), content.get("zero_drift_result_num"));
+        assertEquals(new BigDecimal("0.35"), content.get("zero_drift_result_num"));  // SO₂ 2 位：0.35→0.35
     }
 
     @Test
@@ -394,7 +395,7 @@ class GenZeroAndSpanReportTest {
     void coReport_readingsInPpm() {
         // CO：零点记录 = createZeroCheckRecord 同体但 parameter "4"（"4"=CO）、deviceValue 40000.0；
         // 跨度记录 = createCalibratedSpanRecord 同体但 parameter "4"。
-        // 期望由夹具源值推导：40000 ppb ÷ 1000 = 40 → 3 位 HALF_EVEN = 40.000，展示串去尾零 "40 ppm"
+        // 期望由夹具源值推导：40000 ppb ÷ 1000 = 40 → CO ppm 3 位 HALF_EVEN = 40.000，展示串去尾零 "40 ppm"
         QcmRecord zero = createZeroCheckRecord("4");
         zero.setExecutionLog("{"
                 + "\"resultValue\":1.5,"
@@ -418,21 +419,21 @@ class GenZeroAndSpanReportTest {
         assertEquals(new BigDecimal("40.000"), pts.get(0).get("display_value_num"));
         assertEquals("ppm", pts.get(0).get("display_value_unit"));
         assertEquals("50ppm", content.get("full_span"));
-        assertEquals(new BigDecimal("50.000"), content.get("full_span_num"));
+        assertEquals(new BigDecimal("50.00"), content.get("full_span_num"));  // CO 满量程常量 2 位（同 SO2 侧 500.00）
         assertEquals("ppm", content.get("full_span_unit"));
     }
 
     // ==================== 跨度漂移配对呈现（零点行形态 / span_zero_note / 设备系数行） ====================
     // 期望值均由 execution_log 源值独立复算：漂移 = (deviceValue − 所减零点 − stdValue) ÷ stdValue × 100，
-    // 3 位 HALF_EVEN；浓度展示经 ReportValue.reading 同一修约。
+    // 百分比 1 位 HALF_EVEN；浓度展示经 ReportValue.reading 同一修约（SO₂ 2 位）。
 
     @Test
     void reportSpanDrift_equalsRecordCalculatedValue_andNoteNamesSource() {
-        // 独立复算：(398.765 − 0.35 − 400) ÷ 400 × 100 = −0.39625，第四位小数 2 → 舍，得 −0.396
+        // 独立复算：(398.765 − 0.35 − 400) ÷ 400 × 100 = −0.39625 → 百分比 1 位 HALF_EVEN 得 −0.4
         Map<String, Object> c = contentOf(gen(zeroUnchecked(0.35), spanPaired(398.765, 400, -0.39625, 0.35f)));
         List<Map<String, Object>> pts = calibrationPoints(c);
-        assertEquals(new BigDecimal("-0.396"), c.get("span_80_drift_result_num"));
-        assertEquals("-0.396 %", c.get("span_80_drift_result"));
+        assertEquals(new BigDecimal("-0.4"), c.get("span_80_drift_result_num"));    // 百分比 1 位：-0.39625→-0.4
+        assertEquals("-0.4 %", c.get("span_80_drift_result"));                      // 1 位与 2 位修约去尾零后同串（-0.40→-0.4）
         assertEquals("已减零点漂移 0.35 ppb（来源：配对记录的检查读数）", c.get("span_zero_note"));
         assertEquals("0.35 ppb", pts.get(0).get("display_value"));
     }
@@ -448,7 +449,7 @@ class GenZeroAndSpanReportTest {
         assertEquals("—", pts.get(0).get("calibration_value"));
         assertEquals("0.5 ppb", pts.get(0).get("display_value"));
         assertEquals("0.5 ppb", c.get("zero_drift_result"));
-        assertEquals(new BigDecimal("0.500"), pts.get(0).get("display_value_num"));
+        assertEquals(new BigDecimal("0.50"), pts.get(0).get("display_value_num"));   // SO₂ 2 位：0.5→0.50
         assertNull(pts.get(0).get("standard_concentration_num"));
         assertEquals("ppb", pts.get(0).get("standard_concentration_unit"));
         assertEquals("—", c.get("zero_calibration_result"));

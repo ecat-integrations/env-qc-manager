@@ -318,8 +318,8 @@ class ReportContentMachineValueConformanceTest {
         Map<String, Object> c = ReportContentFixtures.zeroSpanArchiveUnitMicroLitrePerLitre();
         assertTrue(violations(c).isEmpty(), "µL/L 档案单位下三键应一致：违例 " + violations(c));
         Map<String, Object> info = instrumentInfo(c);
-        assertEquals("400.556 ppb", info.get("gas_concentration"));
-        assertEquals(new BigDecimal("400.556"), info.get("gas_concentration_num"));
+        assertEquals("400.56 ppb", info.get("gas_concentration"));                  // 档案值 400.5555 → SO₂ 口径 2 位 HALF_EVEN → 400.56
+        assertEquals(new BigDecimal("400.56"), info.get("gas_concentration_num"));  // 与展示串同源
         assertEquals("ppb", info.get("gas_concentration_unit"));
     }
 }

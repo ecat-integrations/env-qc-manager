@@ -185,16 +185,16 @@ class QcmExecutionOrchestratorTest {
     }
 
     @Test
-    void threeSources_convergeToSameEntry() {
+    void allSources_convergeToSameEntry() {
         when(composer.isRunning()).thenReturn(true);
         for (TriggerSource source : TriggerSource.values()) {
             BatchResult result = orchestrator.triggerExecution(
                     singleInstrumentRequest().build(), source, "u-" + source.name());
             assertEquals(BatchResult.Status.REJECTED_BUSY_CONFLICT, result.getStatus());
         }
-        // 三源各自都到达互斥闸（isRunning 三次）且各自写记录
-        verify(composer, times(3)).isRunning();
-        verify(recordService, times(3)).insertQcmRecordBatch(any(List.class));
+        // 四源（计划/手动/快捷/SDK）各自都到达互斥闸且各自写记录
+        verify(composer, times(TriggerSource.values().length)).isRunning();
+        verify(recordService, times(TriggerSource.values().length)).insertQcmRecordBatch(any(List.class));
     }
 
     @Test
@@ -208,8 +208,8 @@ class QcmExecutionOrchestratorTest {
             assertEquals(1, result.getRecordIds().size());
         }
         ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
-        // 3 源 × 1 记录：每条被落终态 FAILED 一次
-        verify(recordService, times(3)).updateQcmRecord(captor.capture());
+        // 每源 × 1 记录：每条被落终态 FAILED 一次
+        verify(recordService, times(TriggerSource.values().length)).updateQcmRecord(captor.capture());
         for (QcmRecord r : captor.getAllValues()) {
             assertEquals(ExecutionStatusEnum.FAILED.getCode().intValue(), r.getExecutionStatus());
             assertEquals("EXECUTOR_BUSY_CONFLICT", r.getFailureReason());
@@ -412,7 +412,7 @@ class QcmExecutionOrchestratorTest {
             orchestrator.triggerExecution(singleInstrumentRequest().planId(7L).build(), source, "u");
         }
         // 非 ONCE：不动 next_fire_time（用专用语句），所有源都更新 last_fire_time
-        verify(planMapper, times(3)).updateLastFireTime(eq(7L), any(Instant.class), anyString());
+        verify(planMapper, times(TriggerSource.values().length)).updateLastFireTime(eq(7L), any(Instant.class), anyString());
         verify(planMapper, never()).updateNextFireTime(eq(7L), isNull(), any(Instant.class));
     }
 
@@ -639,9 +639,13 @@ class QcmExecutionOrchestratorTest {
         List<PhaseExecutionRecord> sharedPhases = Collections.singletonList(
                 new PhaseExecutionRecord("p1", "阶段一", Instant.now(), Instant.now(), 10));
         envelope.setPhaseRecords(sharedPhases);
+        // composer 链尾逐气分发后每条气线自带时间线（共享阶段原样 + 该气 calibration 行带 status）——夹具按该形态补齐
+        for (CheckResult sub : envelope.getGasResults().values()) {
+            sub.setPhaseRecords(sharedPhases);
+        }
         future.complete(envelope);
 
-        // 出局线走 formatStub、他线走 format，且子结果共享信封级 phaseRecords（时间线唯一事实源）
+        // 出局线走 formatStub、他线走 format，子结果各带逐气时间线
         ArgumentCaptor<ExecutorResultBase> subCaptor = ArgumentCaptor.forClass(ExecutorResultBase.class);
         verify(formatter, times(3)).format(any(), any(), subCaptor.capture(), eq("0"), anyLong());
         verify(formatter, times(1)).formatStub(any(), any(), any(), eq("0"), anyLong());
@@ -696,6 +700,11 @@ class QcmExecutionOrchestratorTest {
         MultiZeroCheckResult envelope = new MultiZeroCheckResult();
         envelope.getGasResults().put("so2", new CheckResult(CheckStatus.NEED_CALIBRATION, 0.35f));
         envelope.getGasResults().put("co", new CheckResult(CheckStatus.NEED_CALIBRATION, 0.45f));
+        List<PhaseExecutionRecord> phases = Collections.singletonList(
+                new PhaseExecutionRecord("p1", "阶段一", Instant.now(), Instant.now(), 10));
+        for (CheckResult sub : envelope.getGasResults().values()) {
+            sub.setPhaseRecords(phases);  // composer 链尾逐气分发后的形态
+        }
         future.complete(envelope);
 
         // execution_log 的 result 指标体与 statusMap.isPass 由子结果带入格式化器：两行各以记录码 "8"

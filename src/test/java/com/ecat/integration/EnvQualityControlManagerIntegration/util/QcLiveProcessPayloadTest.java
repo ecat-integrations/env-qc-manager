@@ -253,6 +253,9 @@ class QcLiveProcessPayloadTest {
         Map<String, Object> markLine = (Map<String, Object>) payload.get("markLine");
         assertNotNull(markLine, "markLine 只依赖 record（零点=0），不受 ADM 缺席影响");
         assertEquals(0.0, (Double) markLine.get("value"), 1e-6);
+        // 回放态前端直调 ADM 历史接口仍可达（attrs 空表只退化实时面板）：浓度修约规则须随载荷带出
+        assertEquals(2, payload.get("concentrationDecimals"), "ADM 缺席早退路径也须带出浓度位数");
+        assertEquals("HALF_EVEN", payload.get("roundingMode"));
     }
 
     /** 目录中无该分析仪参数（STORAGE 行未 provision）：attrsReason 点名 indicator，attrs 空表。 */
@@ -272,6 +275,8 @@ class QcLiveProcessPayloadTest {
         String reason = String.valueOf(payload.get("attrsReason"));
         assertTrue(reason.contains("logicdevice.so2"), "reason 点名 indicator=" + reason);
         assertNull(payload.get("series"));
+        assertEquals(2, payload.get("concentrationDecimals"), "目录为空早退路径也须带出浓度位数");
+        assertEquals("HALF_EVEN", payload.get("roundingMode"));
     }
 
     /** 未知参数代码：analyzer null + reason，attrs 空表（不猜默认分析仪）。 */
@@ -390,8 +395,9 @@ class QcLiveProcessPayloadTest {
         assertNull(span.get("markLineNote"));
     }
 
-    /** 统一修约守卫：attrs.value 与 points.v 后端单点修约——统一 3 位 HALF_EVEN、与报告机器值同源；
-     *  平局取偶 14.9345→14.934、14.9355→14.936；契约形态不变（number/null）。 */
+    /** 统一修约守卫：attrs.value 与 points.v 后端单点修约——统一浓度位数（SO₂ 口径 2 位）HALF_EVEN、
+     *  与报告机器值同源；样例推导 15.123456789→15.12、14.9345→14.93（45 舍）、14.9355→14.94（55 进）；
+     *  契约形态不变（number/null）。 */
     @Test
     @SuppressWarnings("unchecked")
     void valueAndV_roundedByDisplayDecimals() {
@@ -417,21 +423,55 @@ class QcLiveProcessPayloadTest {
         List<Map<String, Object>> attrs = (List<Map<String, Object>>) payload.get("attrs");
         Map<String, Object> noRow = attrs.stream()
                 .filter(r -> "no".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
-        assertEquals(15.123, (Double) noRow.get("value"), 0d, "attrs.value 按 DISPLAY_DECIMALS 修约");
+        assertEquals(15.12, (Double) noRow.get("value"), 0d, "attrs.value 按统一浓度位数（SO₂ 口径 2 位）修约：15.123456789→15.12");
         Map<String, Object> no2Row = attrs.stream()
                 .filter(r -> "no2".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
-        assertEquals(14.934, (Double) no2Row.get("value"), 0d, "平局 14.9345 取偶");
+        assertEquals(14.93, (Double) no2Row.get("value"), 0d, "14.9345 → 2 位 HALF_EVEN 45 舍 → 14.93");
         Map<String, Object> noxRow = attrs.stream()
                 .filter(r -> "nox".equals(r.get("id"))).findFirst().orElseThrow(AssertionError::new);
-        assertEquals(14.936, (Double) noxRow.get("value"), 0d, "平局 14.9355 取偶");
+        assertEquals(14.94, (Double) noxRow.get("value"), 0d, "14.9355 → 2 位 HALF_EVEN 55 进 → 14.94");
 
         List<Map<String, Object>> series = (List<Map<String, Object>>) payload.get("series");
         Map<String, Object> noSeries = series.stream()
                 .filter(s -> "no".equals(s.get("attrId"))).findFirst().orElseThrow(AssertionError::new);
         List<Map<String, Object>> points = (List<Map<String, Object>>) noSeries.get("points");
-        assertEquals(15.123, (Double) points.get(0).get("v"), 0d, "points.v 同型同修约");
-        assertEquals(14.934, (Double) points.get(1).get("v"), 0d);
-        assertEquals(14.936, (Double) points.get(2).get("v"), 0d);
+        assertEquals(15.12, (Double) points.get(0).get("v"), 0d, "points.v 同型同修约（SO₂ 口径 2 位）：15.123456789→15.12");
+        assertEquals(14.93, (Double) points.get(1).get("v"), 0d, "14.9345→14.93");
+        assertEquals(14.94, (Double) points.get(2).get("v"), 0d, "14.9355→14.94");
+        assertEquals(2, payload.get("concentrationDecimals"), "NO₂ 记录载荷带出 ppb 2 位（NO₂ 归一为 no）");
+    }
+
+    /** CO 的 SDK 值以 ppm 取数，位数须按 CO 契约（ppm 3 位 HALF_EVEN）而非 SO₂ 口径 2 位：
+     *  1.23456→1.235（56 进）、0.12345→0.123（45 舍）、0.1245→0.124（真平局五成双，4 为偶；HALF_UP 会得 0.125）。
+     *  过程面板与回放曲线不得削掉 CO 的第 3 位小数（统一改 SO₂ 2 位后 CO 面板精度曾倒退）。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void coValues_roundedByCoDecimals() {
+        AirDeviceDataSdk sdk = mock(AirDeviceDataSdk.class);
+        when(sdk.listStatParams()).thenReturn(Collections.singletonList(
+                meta("logicdevice.co", "co", "CO浓度", AdmParamKind.MONITOR)));
+        when(sdk.queryLatest(anyList(), eq("AirVolumeUnit.PPM"))).thenReturn(Collections.singletonList(
+                sample("co", Instant.ofEpochMilli(1_700_000_000_000L), 1.23456, "AirVolumeUnit.PPM", null)));
+        when(sdk.queryRawSeries(anyList(), any(Instant.class), any(Instant.class), eq("AirVolumeUnit.PPM")))
+                .thenReturn(Arrays.asList(
+                        sample("co", Instant.ofEpochMilli(1_700_000_000_000L), 1.23456, "AirVolumeUnit.PPM", null),
+                        sample("co", Instant.ofEpochMilli(1_700_000_100_000L), 0.12345, "AirVolumeUnit.PPM", null),
+                        sample("co", Instant.ofEpochMilli(1_700_000_200_000L), 0.1245, "AirVolumeUnit.PPM", null)));
+
+        QcmRecord record = baseRecord("4", "1");
+        record.setStartTime(Instant.now().minus(Duration.ofMinutes(10)));
+        Map<String, Object> payload = QcLiveProcessPayload.build(coreWithSdk(sdk), record);
+
+        List<Map<String, Object>> attrs = (List<Map<String, Object>>) payload.get("attrs");
+        assertEquals(1.235, (Double) attrs.get(0).get("value"), 0d, "CO attrs.value 按 ppm 3 位修约：1.23456→1.235");
+        List<Map<String, Object>> series = (List<Map<String, Object>>) payload.get("series");
+        List<Map<String, Object>> points = (List<Map<String, Object>>) series.get(0).get("points");
+        assertEquals(1.235, (Double) points.get(0).get("v"), 0d, "points.v 同口径：1.23456→1.235");
+        assertEquals(0.123, (Double) points.get(1).get("v"), 0d, "0.12345 → 45 舍 → 0.123");
+        assertEquals(0.124, (Double) points.get(2).get("v"), 0d, "0.1245 → 真平局五成双 → 0.124");
+        // 回放态前端直调 ADM 历史接口：浓度位数与舍入模式随载荷带出（真相源=composer 统一配置源）
+        assertEquals(3, payload.get("concentrationDecimals"), "CO 载荷带出 ppm 3 位");
+        assertEquals("HALF_EVEN", payload.get("roundingMode"));
     }
 
     // ---------- 测试装置（mock ADM SDK 接口 + registry，不 mock ADM 内部实现类） ----------

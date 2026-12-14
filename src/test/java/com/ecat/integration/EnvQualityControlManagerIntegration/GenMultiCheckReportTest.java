@@ -325,7 +325,8 @@ class GenMultiCheckReportTest {
     @Test
     void multiReport_machineKeys_listsAndCurve() {
         // SO2 5 点：stdValues=[80.1234,160.2,240,320,400.0004]，deviceValues=[80.4567,…]，
-        // a=0.99945,b=-1.2345,r=0.99925；期望值由 execution_log 源值按 3 位 HALF_EVEN 独立复算
+        // a=0.99945,b=-1.2345,r=0.99925；期望值由 execution_log 源值按气种/指标位数
+        // （SO₂ 浓度 2 位、斜率 2 位、r/截距 3 位）HALF_EVEN 独立复算
         QcmRecord record = createMultiCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"correlation\":0.99925,"
@@ -344,17 +345,17 @@ class GenMultiCheckReportTest {
         List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
         assertEquals(1, reports.size());
         Map<String, Object> c = reports.get(0).getReportData();
-        assertEquals(new BigDecimal("80.123"), ((List<?>) c.get("gas_concentrations_input_num")).get(0));
-        assertEquals(new BigDecimal("400.000"), ((List<?>) c.get("gas_concentrations_input_num")).get(4));
+        assertEquals(new BigDecimal("80.12"), ((List<?>) c.get("gas_concentrations_input_num")).get(0));    // SO₂ 2 位：80.1234→80.12
+        assertEquals(new BigDecimal("400.00"), ((List<?>) c.get("gas_concentrations_input_num")).get(4));   // SO₂ 2 位：400.0004→400.00
         // 展示列表按 dataCols 补空到 6 格，_unit 与 _num 同长、补空格单位照常（简报单位列表按等长口径核对）
         assertEquals(Arrays.asList("ppb", "ppb", "ppb", "ppb", "ppb", "ppb"), c.get("gas_concentrations_input_unit"));
-        assertEquals("80.457 ppb", ((List<?>) c.get("instrument_responses")).get(0));
-        assertEquals(new BigDecimal("80.457"), ((List<?>) c.get("instrument_responses_num")).get(0));
+        assertEquals("80.46 ppb", ((List<?>) c.get("instrument_responses")).get(0));                        // SO₂ 2 位：80.4567→80.46
+        assertEquals(new BigDecimal("80.46"), ((List<?>) c.get("instrument_responses_num")).get(0));        // SO₂ 2 位：80.4567→80.46
         Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
         assertEquals(new BigDecimal("0.999"), curve.get("r_num"));       // 0.99925：余数 25 < 50，舍
         assertEquals(new BigDecimal("-1.234"), curve.get("b_num"));      // -1.2345 平局取偶（前一位 4 为偶，不进位）
         assertEquals("ppb", curve.get("b_unit"));
-        assertEquals(new BigDecimal("0.999"), curve.get("a_num"));       // 0.99945：余数 45 < 50，舍
+        assertEquals(new BigDecimal("1.00"), curve.get("a_num"));        // 斜率 2 位：0.99945→1.00
         assertFalse(curve.containsKey("a_unit"));
         assertFalse(curve.containsKey("r_unit"));
         assertEquals(8, curve.size(), "calibration_curve 键数 = formula,a,b,r + a_num,b_num,b_unit,r_num");

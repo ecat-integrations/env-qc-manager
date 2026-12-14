@@ -350,10 +350,10 @@ class GenConversionReportTest {
         QcmReport report = reports.get(0);
         Map<String, Object> reportData = report.getReportData();
         
-        // NO转换效率（展示带空格百分号）
+        // NO转换效率（展示带空格百分号）：99.35 → 百分比 1 位 HALF_EVEN 平局取偶 99.4（前一位 3 为奇，进位）
         String efficiency = (String) reportData.get("efficiency");
         assertNotNull(efficiency);
-        assertEquals("99.35 %", efficiency);
+        assertEquals("99.4 %", efficiency);
     }
 
     @Test
@@ -424,7 +424,8 @@ class GenConversionReportTest {
     @Test
     void conversionReport_twentyOneUploadFields_machineKeys() {
         // AC2-05：21 个上报字段的机器键。夹具源值：origNoDatas=[100.1234,100.2,100.3]、
-        // origNoAvg=100.20813、efficiency=-50.717754；期望值由源值按 3 位 HALF_EVEN 独立复算
+        // origNoAvg=100.20813、efficiency=-50.717754；期望值由源值按气种/指标位数
+        // （NO₂→no 浓度 2 位、百分比 1 位）HALF_EVEN 独立复算
         QcmRecord record = createConversionCheckRecord();
         record.setExecutionLog("{"
                 + "\"origNoDatas\":[100.1234,100.2,100.3],"
@@ -455,23 +456,23 @@ class GenConversionReportTest {
             assertEquals(3, ((List<?>) c.get(k + "_unit")).size(), k);
             assertEquals("ppb", ((List<?>) c.get(k + "_unit")).get(0), k);
         }
-        assertEquals(new BigDecimal("100.123"), ((List<?>) c.get("orig_no_datas_num")).get(0));
-        assertEquals("100.123 ppb", ((List<?>) c.get("orig_no_datas")).get(0));
+        assertEquals(new BigDecimal("100.12"), ((List<?>) c.get("orig_no_datas_num")).get(0));   // no 浓度 2 位：100.1234→100.12
+        assertEquals("100.12 ppb", ((List<?>) c.get("orig_no_datas")).get(0));                   // 展示串 2 位：100.1234→100.12
         String[] scalarKeys = {"orig_no_avg", "orig_nox_avg", "rem_no_avg", "rem_nox_avg"};
         for (String k : scalarKeys) {
             assertNotNull(c.get(k + "_num"), k);
             assertEquals("ppb", c.get(k + "_unit"), k);
         }
-        assertEquals(new BigDecimal("100.208"), c.get("orig_no_avg_num"));
-        assertEquals(new BigDecimal("-50.718"), c.get("efficiency_num"));
+        assertEquals(new BigDecimal("100.21"), c.get("orig_no_avg_num"));                        // no 浓度 2 位：100.20813→100.21
+        assertEquals(new BigDecimal("-50.7"), c.get("efficiency_num"));                          // 百分比 1 位：-50.717754→-50.7
         assertEquals("%", c.get("efficiency_unit"));
-        assertEquals("-50.718 %", c.get("efficiency"));
+        assertEquals("-50.7 %", c.get("efficiency"));                                            // 百分比 1 位：-50.717754→-50.7
         // 标气浓度两键：NO 与 NO₂ 现同源同值，机器值走受理定格档案对、单位键取档案展示单位词
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
         assertEquals("400 ppb", info.get("no_concentration"));
-        assertEquals(new BigDecimal("400.000"), info.get("no_concentration_num"));
+        assertEquals(new BigDecimal("400.00"), info.get("no_concentration_num"));                // 档案对 concentration()：SO₂ 口径 2 位
         assertEquals("ppb", info.get("no_concentration_unit"));
-        assertEquals(new BigDecimal("400.000"), info.get("no2_concentration_num"));
+        assertEquals(new BigDecimal("400.00"), info.get("no2_concentration_num"));               // 同上 2 位
         assertEquals("ppb", info.get("no2_concentration_unit"));
     }
 
@@ -541,8 +542,8 @@ class GenConversionReportTest {
         assertEquals(2, ((List<?>) c.get("orig_no_datas")).size());
         assertEquals(2, ((List<?>) c.get("orig_no_datas_num")).size());
         assertEquals(2, ((List<?>) c.get("orig_no_datas_unit")).size());
-        assertEquals(new BigDecimal("100.123"), ((List<?>) c.get("orig_no_datas_num")).get(0));
-        assertEquals(new BigDecimal("100.200"), ((List<?>) c.get("orig_no_datas_num")).get(1));
+        assertEquals(new BigDecimal("100.12"), ((List<?>) c.get("orig_no_datas_num")).get(0));   // no 浓度 2 位：100.1234→100.12
+        assertEquals(new BigDecimal("100.20"), ((List<?>) c.get("orig_no_datas_num")).get(1));   // no 浓度 2 位：100.2→100.20
         assertEquals("100.2 ppb", ((List<?>) c.get("orig_no_datas")).get(1));
     }
 

@@ -222,4 +222,27 @@ class ZeroRecordPairingServiceTest {
         assertTrue(stop > begin, "XML 段未闭合: " + start);
         return xml.substring(begin, stop + end.length());
     }
+
+    @Test
+    void uncalibratedGasRow_withSkippedCalibrationPhase_pairedWithDeviceValue_noThrow() {
+        // 2026-12-14 客户缺陷连带：多仪器零点中未校准气体行的 calibration 阶段为 SKIPPED（无 verificationValue）。
+        // 旧实现该行共享信封时间线（calibration 带结束时间）被判「已校准」→ 取 verificationValue=null →
+        // 抛「零点记录缺少可取读数」→ 同日跨度整批 FAILED。新契约：SKIPPED 不算已校准，取 deviceValue。
+        Map<String, Object> root = new LinkedHashMap<>();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("isPass", true);
+        result.put("deviceValue", 0.5f);
+        result.put("deviceValueMinute", "2026-12-07T00:05:00Z");
+        root.put("result", result);
+        Map<String, Object> cal = new LinkedHashMap<>();
+        cal.put("phaseCode", "calibration");
+        cal.put("phaseName", "自动校准（按需子集）");
+        cal.put("phaseStatus", "SKIPPED");
+        root.put("qcPhaseTimelines", Collections.singletonList(cal));
+        when(mapper.selectLatestZeroFamilySuccessBefore(any(), anyList(), any(), any()))
+                .thenReturn(Collections.singletonList(zeroRow(105L, "0", JsonUtils.toJsonString(root), true)));
+        ZeroPairing p = service.findZeroBefore("1", BEFORE).get();
+        assertEquals(0.5f, p.getZeroResponsePpb(), 0f, "未校准气体行取零点检查读数，不取不存在的复测值");
+        assertFalse(p.isCalibrated());
+    }
 }

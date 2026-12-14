@@ -1,5 +1,8 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report;
 
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcNumericRules;
 import lombok.Getter;
 
 import java.math.BigDecimal;
@@ -29,17 +32,20 @@ public final class ReportValue {
         this.unit = unit;
     }
 
-    /**
-     * 报告读数：编排器 / execution_log 侧浓度一律 ppb；CO 报表沿既有展示口径换算为 ppm，其余气种保持 ppb。
-     */
+    /** 报告读数：编排器 / execution_log 侧浓度一律 ppb；CO 报表沿既有展示口径换算为 ppm，其余气种保持 ppb。
+     * 位数按气种查统一配置源（CO ppm 3 位；其余 ppb 2 位）——计算层 composer 落库前已按同一规则修约，
+     * 报告侧再修一次是幂等的；展示串与机器值仍同源。 */
     public static ReportValue reading(double ppb, String gasTypeCode) {
-        return new ReportValue(roundForMachineValue(ReportFormatSupport.ppbToReportNumber(ppb, gasTypeCode)),
+        String gas = ReportFormatSupport.composerGasKey(gasTypeCode);
+        return new ReportValue(roundForMachineValue(ReportFormatSupport.ppbToReportNumber(ppb, gasTypeCode),
+                QcNumericRules.rules().concentrationDecimals(gas)),
                 ReportFormatSupport.isCoReportGas(gasTypeCode) ? "ppm" : "ppb");
     }
 
-    /** 百分比类指标（转换效率、相对标准偏差、跨度漂移等），单位固定 {@code %}。 */
+    /** 百分比类指标（转换效率、相对标准偏差、跨度漂移等），单位固定 {@code %}；位数按 SPAN_DRIFT_PERCENT（1 位）。 */
     public static ReportValue percent(double value) {
-        return new ReportValue(roundForMachineValue(value), "%");
+        return new ReportValue(roundForMachineValue(value,
+                QcNumericRules.rules().metricDecimals(QcMetric.SPAN_DRIFT_PERCENT)), "%");
     }
 
     /**
@@ -48,7 +54,7 @@ public final class ReportValue {
      */
     public static ReportValue concentration(double value, String unitKey) {
         Objects.requireNonNull(unitKey, "unitKey");
-        return new ReportValue(roundForMachineValue(value), unitKey);
+        return new ReportValue(roundForMachineValue(value, QcNumericRules.rules().concentrationDecimals("so2")), unitKey);
     }
 
     /**
@@ -59,9 +65,9 @@ public final class ReportValue {
         return new ReportValue(null, unitKey);
     }
 
-    /** 统一修约：以 {@code Double.toString} 的十进制串为舍入对象，位数与舍入模式只认 ReportFormatSupport 常量。 */
-    private static BigDecimal roundForMachineValue(double v) {
-        return BigDecimal.valueOf(v).setScale(ReportFormatSupport.DISPLAY_DECIMALS, ReportFormatSupport.DISPLAY_ROUNDING);
+    /** 统一修约：位数与舍入模式来自 composer 的统一配置源 {@link QcNumericRules}（报告域不再自带常量）。 */
+    private static BigDecimal roundForMachineValue(double v, int decimals) {
+        return new BigDecimal(Double.toString(v)).setScale(decimals, QcNumericRules.rules().roundingMode());
     }
 
     /**

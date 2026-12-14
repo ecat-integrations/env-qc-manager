@@ -6,7 +6,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -26,8 +28,9 @@ class QcmMigrationRebaselineTest {
     private static final Path MIGRATION_DIR =
         Paths.get("src/main/resources/db/migration-qcm");
     private static final Path SQL = MIGRATION_DIR.resolve("V4.0.0__init.sql");
-    private static final Set<String> INCREMENTAL_WHITELIST =
-        Collections.singleton("V4.1.0__qcm_minute_reading_coeffs_span_drift.sql");
+    private static final Set<String> INCREMENTAL_WHITELIST = new HashSet<>(Arrays.asList(
+        "V4.1.0__qcm_minute_reading_coeffs_span_drift.sql",
+        "V4.2.0__qcm_phase_status_quick_preset.sql"));
 
     @Test
     void migrationDirectoryKeepsBaselinePlusWhitelistedIncrements() throws IOException {

@@ -185,6 +185,11 @@ public final class QualityControlExecutionLogHelper {
             row.put("phaseCode", r.getPhaseId());
             row.put("phaseName", r.getDisplayName());
             row.put("estimatedSeconds", r.getEstimatedSeconds());
+            // 显式状态（composer 逐气分发：未校准气体的 calibration=SKIPPED 且无起止时间）——前端据此渲染，
+            // 存量记录缺本键时读侧回退时间戳推导
+            if (r.getStatus() != null) {
+                row.put("phaseStatus", r.getStatus().name());
+            }
             Instant s = r.getStartInstant();
             Instant e = r.getEndInstant();
             if (s != null) {
@@ -318,6 +323,12 @@ public final class QualityControlExecutionLogHelper {
             String code = String.valueOf(row.getOrDefault("phaseCode", "")).trim().toLowerCase(Locale.ROOT);
             if (!"calibration".equals(code)) {
                 continue;
+            }
+            // 显式 SKIPPED = 按需跳过，不算已校准（即便存量/他路写入了结束时间）——
+            // 否则未校准气体行被误判「已校准」去取 verificationValue=null，跨度配对整批失败
+            Object status = row.get("phaseStatus");
+            if (status instanceof String && "SKIPPED".equalsIgnoreCase(((String) status).trim())) {
+                return false;
             }
             Object end = row.get("endTimeMillis");
             if (end instanceof Number && ((Number) end).longValue() > 0L) {

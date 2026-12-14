@@ -80,6 +80,20 @@ public enum QualityControlTypeEnum {
         return null;
     }
 
+    /**
+     * 按落库 name 查枚举（qcm_plan.qc_type / qcm_quick_preset.qc_type 词表都是小写 name，V4.1.0 起）。
+     * 词表只有 name：枚举常量名（大写）不是合法存储值——未知输入抛出并点名，不猜默认、不大小写归一
+     * （归一会把两种词表都放进来，让落库值失去唯一形态）。
+     */
+    public static QualityControlTypeEnum fromName(String name) {
+        for (QualityControlTypeEnum e : values()) {
+            if (e.name.equals(name)) {
+                return e;
+            }
+        }
+        throw new IllegalArgumentException("不支持的质控类型: " + name);
+    }
+
     /** 零点族：同日抑制、报告配对与分派、结果格式化、执行装配共用这一个定义，不各自硬编码类型名或码。 */
     public boolean isZeroFamily() {
         return this == ZERO_CHECK || this == ZERO_CHECK_ONLY || this == MULTI_ZERO_CHECK || this == MULTI_ZERO_CHECK_ONLY;

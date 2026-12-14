@@ -15,6 +15,8 @@ public enum TriggerSource {
     SCHEDULED(TaskTypeEnum.AUTO.getCode()),
     /** 页面/任务框架手动触发。 */
     MANUAL(TaskTypeEnum.MANUAL.getCode()),
+    /** 快捷面板一键发起（记录页可区分快捷与计划手动触发）。 */
+    QUICK(TaskTypeEnum.QUICK.getCode()),
     /** 对外 SDK 触发。 */
     REMOTE(TaskTypeEnum.REMOTE.getCode());
 

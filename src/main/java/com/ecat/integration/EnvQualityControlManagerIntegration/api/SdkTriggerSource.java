@@ -15,6 +15,9 @@ public enum SdkTriggerSource {
     /** 页面/任务框架手动触发 */
     MANUAL,
 
+    /** 快捷面板一键发起（SDK 侧只读翻译；SDK 调用方不应主动传本值，发起走快捷面板） */
+    QUICK,
+
     /** 对外 SDK 触发 */
     REMOTE
 }

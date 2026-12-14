@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+"http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmQuickPresetMapper">
+
+    <resultMap type="com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmQuickPreset" id="QcmQuickPresetResult">
+        <result property="id"    column="id"    />
+        <result property="parameter"    column="parameter"    />
+        <result property="qcType"    column="qc_type"    />
+        <result property="presetName"    column="preset_name"    />
+        <result property="enabled"    column="enabled"    />
+        <result property="concentrationPpb"    column="concentration_ppb"    />
+        <result property="flowRateLpm"    column="flow_rate_lpm"    />
+        <result property="pointPercents"    column="point_percents"    />
+        <result property="durationOverrides"    column="duration_overrides"    />
+        <result property="calibrationPolicy"    column="calibration_policy"    />
+        <result property="zeroResponseManualPpb"    column="zero_response_manual_ppb"    />
+        <result property="instruments"    column="instruments"    />
+        <result property="sortOrder"    column="sort_order"    />
+        <result property="remark"    column="remark"    />
+        <result property="createBy"    column="create_by"    />
+        <result property="createTime"    column="create_time"
+                typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
+        <result property="updateBy"    column="update_by"    />
+        <result property="updateTime"    column="update_time"
+                typeHandler="com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler"    />
+    </resultMap>
+
+    <sql id="columns">id, parameter, qc_type, preset_name, enabled, concentration_ppb, flow_rate_lpm, point_percents,
+        duration_overrides, calibration_policy, zero_response_manual_ppb, instruments, sort_order, remark,
+        create_by, create_time, update_by, update_time</sql>
+
+    <select id="selectAll" resultMap="QcmQuickPresetResult">
+        select <include refid="columns"/> from qcm_quick_preset order by sort_order asc, id asc
+    </select>
+
+    <select id="selectById" resultMap="QcmQuickPresetResult">
+        select <include refid="columns"/> from qcm_quick_preset where id = #{id}
+    </select>
+
+    <select id="selectByParameterAndQcType" resultMap="QcmQuickPresetResult">
+        select <include refid="columns"/> from qcm_quick_preset where parameter = #{parameter} and qc_type = #{qcType}
+    </select>
+
+    <insert id="insert" parameterType="com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmQuickPreset"
+            useGeneratedKeys="true" keyProperty="id">
+        insert into qcm_quick_preset (parameter, qc_type, preset_name, enabled, concentration_ppb, flow_rate_lpm,
+            point_percents, duration_overrides, calibration_policy, zero_response_manual_ppb, instruments,
+            sort_order, remark, create_by, create_time, update_by, update_time)
+        values (#{parameter}, #{qcType}, #{presetName}, #{enabled,jdbcType=SMALLINT}, #{concentrationPpb}, #{flowRateLpm},
+            #{pointPercents,jdbcType=VARCHAR}::jsonb, #{durationOverrides,jdbcType=VARCHAR}::jsonb, #{calibrationPolicy},
+            #{zeroResponseManualPpb}, #{instruments,jdbcType=VARCHAR}::jsonb,
+            #{sortOrder}, #{remark}, #{createBy}, now(), #{updateBy}, now())
+    </insert>
+
+    <update id="updateById" parameterType="com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmQuickPreset">
+        update qcm_quick_preset
+        <set>
+            <if test="presetName != null">preset_name = #{presetName},</if>
+            <if test="enabled != null">enabled = #{enabled,jdbcType=SMALLINT},</if>
+            <if test="concentrationPpb != null">concentration_ppb = #{concentrationPpb},</if>
+            <if test="flowRateLpm != null">flow_rate_lpm = #{flowRateLpm},</if>
+            <if test="pointPercents != null">point_percents = #{pointPercents,jdbcType=VARCHAR}::jsonb,</if>
+            <if test="durationOverrides != null">duration_overrides = #{durationOverrides,jdbcType=VARCHAR}::jsonb,</if>
+            <if test="calibrationPolicy != null">calibration_policy = #{calibrationPolicy},</if>
+            <if test="zeroResponseManualPpb != null">zero_response_manual_ppb = #{zeroResponseManualPpb},</if>
+            <if test="instruments != null">instruments = #{instruments,jdbcType=VARCHAR}::jsonb,</if>
+            <if test="sortOrder != null">sort_order = #{sortOrder},</if>
+            <if test="remark != null">remark = #{remark},</if>
+            update_by = #{updateBy}, update_time = now()
+        </set>
+        where id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        delete from qcm_quick_preset where id = #{id}
+    </delete>
+</mapper>

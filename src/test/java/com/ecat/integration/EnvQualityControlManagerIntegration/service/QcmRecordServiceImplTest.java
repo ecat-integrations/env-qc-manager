@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -224,6 +225,105 @@ class QcmRecordServiceImplTest {
         bad.setDeviceCoeffs("{not json");
         QcmRecord badRow = serviceWithRecords(Collections.singletonList(bad)).selectQcmRecordList(new QcmRecord()).get(0);
         assertEquals("{not json", badRow.getDeviceCoeffs(), "畸形 JSON 读出回退原串：坏行可见、不拖垮整页");
+    }
+
+    /**
+     * 只检查记录（码 8/9）校准后系数的详情读出推导：只检查契约不下发自动校准，校准后快照 null 是
+     * 「未发生校准」而非「没有值」，展示推导 after := before（随后按同口径修约）；检查及校准任务（码 0）
+     * 的 null 维持 null 不推导；推导只落读出展示面，SDK 契约面与落库原串不动。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void detailReadout_checkOnlyCoeffs_deriveAfterFromBefore() {
+        String rawCoeffsJson = "[{\"channel\":\"SO2\",\"slopeBefore\":1.02345,\"interceptBefore\":0.123456,"
+                + "\"slopeAfter\":null,\"interceptAfter\":null,\"reason\":\"零点只检查\"}]";
+
+        QcmRecord checkOnly = recordWithLog("");
+        checkOnly.setQualityControlType("8");
+        checkOnly.setDeviceCoeffs(rawCoeffsJson);
+        QcmRecordServiceImpl service = serviceWithRecords(Collections.singletonList(checkOnly), checkOnly);
+        // 原值先取（读出塑形就地改写行对象，沿既有用例形态）：SDK 契约面即落库串，校准后 null 原样
+        assertNull(((Map<?, ?>) JsonUtils.parseList(service.selectQcmRecordById(7L).getDeviceCoeffs(), Object.class)
+                .get(0)).get("slopeAfter"), "SDK 契约面保持原值（推导只在读出展示面）");
+
+        QcmRecord shapedCheckOnly = service.selectQcmRecordDetailById(7L);
+        Map<?, ?> checkOnlyCoeff = (Map<?, ?>) JsonUtils.parseList(shapedCheckOnly.getDeviceCoeffs(), Object.class).get(0);
+        assertEquals(1.02, ((Number) checkOnlyCoeff.get("slopeAfter")).doubleValue(), 0d,
+                "只检查记录校准后斜率推导为校准前值并按同口径修约：1.02345→1.02");
+        assertEquals(0.123, ((Number) checkOnlyCoeff.get("interceptAfter")).doubleValue(), 0d,
+                "只检查记录校准后截距推导为校准前值并修约：0.123456→0.123");
+        assertEquals("零点只检查", checkOnlyCoeff.get("reason"), "文本字段不动");
+
+        QcmRecord calibrated = recordWithLog("");
+        calibrated.setQualityControlType("0");
+        calibrated.setDeviceCoeffs(rawCoeffsJson);
+        QcmRecord shapedCalibrated = serviceWithRecords(Collections.singletonList(calibrated))
+                .selectQcmRecordList(new QcmRecord()).get(0);
+        Map<?, ?> calibratedCoeff = (Map<?, ?>) JsonUtils.parseList(shapedCalibrated.getDeviceCoeffs(), Object.class).get(0);
+        assertNull(calibratedCoeff.get("slopeAfter"), "检查及校准任务（码 0）校准后 null 维持 null");
+        assertNull(calibratedCoeff.get("interceptAfter"), "检查及校准任务校准后截距 null 同维持");
+    }
+
+    /**
+     * 稳定度轨迹评估项补 windowMinutes（详情展示面）：窗口=截至 atMinute 的连续 x 条有值分钟，
+     * 第 i 个窗口值对应 atMinute−(x−1−i) 分钟、末位即 atMinute——前端渲染「分钟→窗口值」需要逐值分钟。
+     * 推导只落读出展示面（SDK 契约面与落库串不动）；单轨迹（deviceStability/verificationStability）
+     * 与轨迹数组（stabilities[]）同一代码路径一并补齐；windowValues 缺失的评估项不落键（形态不齐不猜）。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void traceEvaluations_windowMinutesDerived_matchingWindowValuesAndAtMinuteFormat() {
+        String traceLog = "{"
+                + "\"result\":{"
+                + "\"deviceStability\":{\"outcome\":\"STABLE\",\"evaluations\":["
+                + "{\"atMinute\":\"2026-12-07T00:05:00Z\",\"windowValues\":[398.1,398.2,398.3],\"p\":0.08,\"stable\":true},"
+                + "{\"atMinute\":\"2026-12-07T00:07:00Z\",\"windowValues\":[398.4,398.5],\"p\":0.07,\"stable\":true}"
+                + "]},"
+                + "\"verificationStability\":{\"outcome\":\"STABLE\",\"evaluations\":["
+                + "{\"atMinute\":\"2026-12-07T01:10:00Z\",\"windowValues\":[400.0,400.1,400.2,400.3],\"p\":0.1,\"stable\":true}"
+                + "]},"
+                + "\"stabilities\":[{"
+                + "\"outcome\":\"STABLE\","
+                + "\"evaluations\":["
+                + "{\"atMinute\":\"2026-12-07T02:20:00Z\",\"windowValues\":[401.0],\"p\":0.0,\"stable\":true},"
+                + "{\"atMinute\":\"2026-12-07T02:25:00Z\",\"p\":0.0,\"stable\":true}"
+                + "]}"
+                + "]}"
+                + "},"
+                + "\"statusMap\":{}"
+                + "}";
+        QcmRecord listRow = recordWithLog(traceLog);
+        QcmRecord stored = recordWithLog(traceLog);
+        QcmRecordServiceImpl service = serviceWithRecords(Arrays.asList(listRow), stored);
+
+        assertEquals(traceLog, service.selectQcmRecordById(7L).getExecutionLog(), "SDK 契约面保持原值（推导只在读出展示面）");
+
+        QcmRecord shaped = service.selectQcmRecordDetailById(7L);
+        Map<String, Object> result = (Map<String, Object>) parsed(shaped).get("result");
+        List<Map<String, Object>> deviceEvals = (List<Map<String, Object>>) ((Map<String, Object>) result
+                .get("deviceStability")).get("evaluations");
+        assertEquals(Arrays.asList("2026-12-07 08:03:00", "2026-12-07 08:04:00", "2026-12-07 08:05:00"),
+                deviceEvals.get(0).get("windowMinutes"), "3 值窗口首元素=atMinute−2 分，站点时区展示串与 atMinute 同款");
+        assertEquals(3, ((List<?>) deviceEvals.get(0).get("windowMinutes")).size(), "与 windowValues 等长同序");
+        assertEquals(deviceEvals.get(0).get("atMinute"), ((List<?>) deviceEvals.get(0).get("windowMinutes")).get(2),
+                "末位窗口分钟=该评估项 atMinute 展示串");
+        assertEquals(Arrays.asList("2026-12-07 08:06:00", "2026-12-07 08:07:00"),
+                deviceEvals.get(1).get("windowMinutes"), "逐评估项各自锚定自身 atMinute");
+        List<Map<String, Object>> verificationEvals = (List<Map<String, Object>>) ((Map<String, Object>) result
+                .get("verificationStability")).get("evaluations");
+        assertEquals(Arrays.asList("2026-12-07 09:07:00", "2026-12-07 09:08:00", "2026-12-07 09:09:00", "2026-12-07 09:10:00"),
+                verificationEvals.get(0).get("windowMinutes"), "复测轨迹同一代码路径覆盖");
+        List<Map<String, Object>> arrayEvals = (List<Map<String, Object>>) ((List<Map<String, Object>>) result
+                .get("stabilities")).get(0).get("evaluations");
+        assertEquals(Collections.singletonList("2026-12-07 10:20:00"),
+                arrayEvals.get(0).get("windowMinutes"), "轨迹数组同一代码路径覆盖（单值窗口即 atMinute）");
+        assertFalse(arrayEvals.get(1).containsKey("windowMinutes"), "windowValues 缺失的评估项不落 windowMinutes");
+
+        QcmRecord listShaped = service.selectQcmRecordList(new QcmRecord()).get(0);
+        List<Map<String, Object>> listEvals = (List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) parsed(
+                listShaped).get("result")).get("deviceStability")).get("evaluations");
+        assertEquals(Arrays.asList("2026-12-07 08:03:00", "2026-12-07 08:04:00", "2026-12-07 08:05:00"),
+                listEvals.get(0).get("windowMinutes"), "列表读出口同塑形");
     }
 
     /**

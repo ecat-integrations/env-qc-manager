@@ -70,18 +70,42 @@
               <span :class="{ 'result-value-list': item.isList }">{{ item.text }}</span>
             </el-descriptions-item>
           </el-descriptions>
-          <!-- 取数稳定度评估轨迹（稳定即停的每分钟判稳过程）：评估分钟/窗口值/波动P/是否稳定；
-               窗口值与波动P经后端详情读出统一修约，前端不加工位数 -->
-          <template v-if="stabilityTraceRows.length">
-            <h5>稳定度评估轨迹</h5>
-            <el-table :data="stabilityTraceRows" border stripe size="small" class="result-table">
-              <el-table-column label="评估分钟" prop="atMinute" align="center" min-width="170" />
-              <el-table-column label="窗口值" prop="windowValues" align="center" min-width="220" />
-              <el-table-column label="波动 P" prop="p" align="center" min-width="100" />
-              <el-table-column label="是否稳定" prop="stable" align="center" min-width="90" />
-            </el-table>
+          <!-- 稳定度评估只展示最后一次评估：结论块=判稳汇总四项速览（主体组取值时间=记录列 deviceValueMinute，
+               复测组取值时间=记录列 verificationMinute），后跟各组的稳定数据表；两个 stability 对象都缺席
+               （存量无轨迹记录）整块不渲染 -->
+          <template v-if="stabilitySummaryItems.length">
+            <h5>稳定度评估结论</h5>
+            <el-descriptions :column="2" border size="small" class="result-desc">
+              <el-descriptions-item v-for="item in stabilitySummaryItems" :key="item.key" :label="item.label">
+                {{ item.text }}
+              </el-descriptions-item>
+            </el-descriptions>
+            <!-- 主体组稳定数据：最后一次评估窗口逐点展开（时间=后端站点时区展示串原样，值带 ppb 单位）；
+                 到时没有可评估窗口不出空表，给一行提示 -->
+            <template v-if="stabilityGroups.device">
+              <template v-if="stabilityGroups.device.hasEvaluation">
+                <h5>稳定数据</h5>
+                <el-table :data="stabilityGroups.device.rows" border stripe size="small" class="result-table">
+                  <el-table-column label="时间" prop="time" align="center" min-width="170" />
+                  <el-table-column label="值" prop="value" align="center" min-width="120" />
+                </el-table>
+              </template>
+              <div v-else class="no-data">无可评估的窗口{{ stableWindowHintSuffix }}</div>
+            </template>
+            <!-- 复测组（校准后复测）同规则，表题带「复测」前缀 -->
+            <template v-if="stabilityGroups.verification">
+              <template v-if="stabilityGroups.verification.hasEvaluation">
+                <h5>复测稳定数据</h5>
+                <el-table :data="stabilityGroups.verification.rows" border stripe size="small" class="result-table">
+                  <el-table-column label="时间" prop="time" align="center" min-width="170" />
+                  <el-table-column label="值" prop="value" align="center" min-width="120" />
+                </el-table>
+              </template>
+              <div v-else class="no-data">无可评估的窗口{{ verificationWindowHintSuffix }}</div>
+            </template>
           </template>
-          <!-- 设备校准系数小表（零点/跨度族）：分析仪自身校准系数快照，校准后未发生显示「无」；
+          <!-- 设备校准系数小表（零点/跨度族）：分析仪自身校准系数快照，未发生显示「无」；
+               校准后两列与校准前同值标「（未修改）」（后端对只检查记录已推导 after=before 下发）；
                值经后端详情读出统一修约，前端不加工位数 -->
           <template v-if="DEVICE_COEFF_TYPES.includes(qcTypeKey) && deviceCoeffRows.length">
             <h5>设备校准系数</h5>
@@ -94,10 +118,10 @@
                 <template #default="scope">{{ formatCoeffCell(scope.row.interceptBefore) }}</template>
               </el-table-column>
               <el-table-column label="校准后斜率" align="center" min-width="110">
-                <template #default="scope">{{ formatCoeffCell(scope.row.slopeAfter) }}</template>
+                <template #default="scope">{{ formatCoeffCell(scope.row.slopeAfter, scope.row.slopeBefore) }}</template>
               </el-table-column>
               <el-table-column label="校准后截距" align="center" min-width="110">
-                <template #default="scope">{{ formatCoeffCell(scope.row.interceptAfter) }}</template>
+                <template #default="scope">{{ formatCoeffCell(scope.row.interceptAfter, scope.row.interceptBefore) }}</template>
               </el-table-column>
             </el-table>
           </template>
@@ -496,6 +520,13 @@ const STABILITY_OUTCOME_TEXTS = {
   TIMEOUT: '超时取值'
 };
 
+/** 稳定度评估结论块的判稳结果文案（与结果区「稳定结论」措辞不同：此处补充判定语义说明；
+ * 闭域外值原样回显让词汇漂移可见，缺失渲染 —） */
+const STABILITY_SUMMARY_OUTCOME_TEXTS = {
+  STABLE: '稳定（稳定即停命中）',
+  TIMEOUT: '未稳定（到时取末值）'
+};
+
 /** 读数序列 → 取值分钟序列的同位兄弟键（execution_log.result 内等长对齐；无兄弟键的存量记录不渲染分钟行） */
 const RESULT_SEQUENCE_MINUTE_KEYS = {
   deviceValues: 'deviceValueMinutes',
@@ -795,23 +826,91 @@ const resultItems = computed(() => {
   return items;
 });
 
-/** 取数稳定度评估轨迹行（execution_log.result.deviceStability.evaluations，每分钟判稳过程；
- *  窗口值/波动 P 后端读出已统一修约，前端不加工位数直接显示下发值）：无轨迹（存量记录）不渲染表 */
-const stabilityTraceRows = computed(() => {
-  const r = parsedExecutionLog.value?.result;
-  const evaluations = r && !Array.isArray(r) && r.deviceStability && Array.isArray(r.deviceStability.evaluations)
-    ? r.deviceStability.evaluations
+/** 稳定度单组视图：对象缺席（存量无轨迹记录）=组不渲染返回 null；有对象无可评估窗口=hasEvaluation false
+ * 走空提示；有评估=只取最后一次评估（TIMEOUT 取最后一组）窗口逐点展开成「时间 | 值」两行集 */
+function stabilityGroupView(stability) {
+  if (!stability || typeof stability !== 'object') {
+    return null;
+  }
+  const evals = Array.isArray(stability.evaluations)
+    ? stability.evaluations.filter(e => e && typeof e === 'object')
     : [];
-  return evaluations
-    .filter(e => e && typeof e === 'object')
-    .map(e => ({
-      atMinute: e.atMinute != null ? String(e.atMinute) : '—',
-      windowValues: Array.isArray(e.windowValues) && e.windowValues.length
-        ? e.windowValues.map(v => (typeof v === 'number' ? numText(v) : String(v))).join('、')
-        : '—',
-      p: typeof e.p === 'number' ? numText(e.p) : '—',
-      stable: e.stable === true ? '稳定' : (e.stable === false ? '未稳定' : '—')
-    }));
+  const last = evals.length ? evals[evals.length - 1] : null;
+  // 时间=windowMinutes[i] 后端站点时区完整展示串原样不截断；值带 ppb 单位（修约由后端详情读出统一完成，
+  // 前端只去尾零）；存量旧形态记录无 windowMinutes，时间列退回 —
+  const minutes = last && Array.isArray(last.windowMinutes) ? last.windowMinutes : [];
+  const rows = last && Array.isArray(last.windowValues)
+    ? last.windowValues.map((v, i) => ({
+      time: minutes[i] != null && minutes[i] !== '' ? String(minutes[i]) : '—',
+      value: `${numText(v)} ppb`
+    }))
+    : [];
+  return { hasEvaluation: last != null, rows };
+}
+
+/** 两组稳定度视图（主体/复测），结论块与两张稳定数据表共用同一数据源 */
+const stabilityGroups = computed(() => {
+  const r = parsedExecutionLog.value?.result;
+  if (!r || Array.isArray(r) || typeof r !== 'object') {
+    return { device: null, verification: null };
+  }
+  return {
+    device: stabilityGroupView(r.deviceStability),
+    verification: stabilityGroupView(r.verificationStability)
+  };
+});
+
+/** 无可评估窗口提示的条数说明：N=任务参数 stableWindowSize（与参数列表「稳定条数」同一来源）；
+ * 复测组取独立参数 verificationWindowSize（复测窗口条数与检查窗不同源）；参数缺失退化为不带括号的短提示 */
+function windowHintSuffixOf(paramKey) {
+  const n = toNumber(mergedExecutionParams.value[paramKey]);
+  return n === null ? '' : `（连续 ${numText(n)} 条有值分钟不足）`;
+}
+const stableWindowHintSuffix = computed(() => windowHintSuffixOf('stableWindowSize'));
+const verificationWindowHintSuffix = computed(() => windowHintSuffixOf('verificationWindowSize'));
+
+/** 秒时长 → 人读文案（153 → 2 分 33 秒；不足 1 分 → 45 秒；缺失 → —） */
+function elapsedSecondsText(value) {
+  const n = toNumber(value);
+  if (n === null) {
+    return '—';
+  }
+  const total = Math.floor(n);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
+}
+
+/** 稳定度评估结论展示项（:column=2 每组两行四项；波动 P 取最后一次评估，无可评估窗口为 —）：
+ * 主体组=deviceStability + 记录列 deviceValueMinute，复测组=verificationStability + 记录列
+ * verificationMinute（标签带「复测」前缀）；两个 stability 对象都缺席（存量无轨迹记录）数组为空、整块不渲染 */
+const stabilitySummaryItems = computed(() => {
+  const r = parsedExecutionLog.value?.result;
+  if (!r || Array.isArray(r) || typeof r !== 'object') {
+    return [];
+  }
+  const items = [];
+  const pushGroup = (prefix, stability, minuteRaw) => {
+    if (!stability || typeof stability !== 'object') {
+      return;
+    }
+    const evals = Array.isArray(stability.evaluations)
+      ? stability.evaluations.filter(e => e && typeof e === 'object')
+      : [];
+    const p = evals.length ? evals[evals.length - 1].p : null;
+    const outcomeText = stability.outcome == null
+      ? '—'
+      : (STABILITY_SUMMARY_OUTCOME_TEXTS[String(stability.outcome)] || String(stability.outcome));
+    items.push(
+      { key: `${prefix}takeMinute`, label: `${prefix}取值时间`, text: minuteRaw != null && minuteRaw !== '' ? String(minuteRaw) : '—' },
+      { key: `${prefix}outcome`, label: `${prefix}是否稳定`, text: outcomeText },
+      { key: `${prefix}p`, label: `${prefix}波动 P`, text: typeof p === 'number' ? numText(p) : '—' },
+      { key: `${prefix}elapsed`, label: `${prefix}评估耗时`, text: elapsedSecondsText(stability.elapsedSeconds) }
+    );
+  };
+  pushGroup('', r.deviceStability, row.value?.deviceValueMinute);
+  pushGroup('复测', r.verificationStability, row.value?.verificationMinute);
+  return items;
 });
 
 /** 旧版扁平 execution_log（指标散在根级、无 params/result 结构）：按结果口径展示根级指标键 */
@@ -954,14 +1053,17 @@ function formatStdGasConcPpb(value) {
   return n === 0 ? '0 ppb（零气）' : `${numText(n)} ppb`;
 }
 
-/** 系数单元格（设备校准系数小表）：null=校准后未发生渲染「无」；后端详情读出已统一修约，
- * 这里只去尾零展示（沿 numText 口径），不加工位数 */
-function formatCoeffCell(value) {
+/** 系数单元格（设备校准系数小表）：null/undefined=未发生渲染「无」；校准后两列传 before 参照值，
+ * 数值相等（Number 比较，不受修约后字符串形态影响）标「（未修改）」——后端对只检查记录已把
+ * null after 推导为 before 下发，同值即视为未修改；校准前两列不传参照（Number(undefined)=NaN
+ * 恒不等）天然无标注。修约在后端详情读出，这里只去尾零展示（沿 numText 口径），不加工位数 */
+function formatCoeffCell(value, beforeValue) {
   if (value === null || value === undefined) {
     return '无';
   }
   const n = toNumber(value);
-  return n === null ? String(value) : numText(n);
+  const text = n === null ? String(value) : numText(n);
+  return Number(value) === Number(beforeValue) ? `${text}（未修改）` : text;
 }
 
 /** 所减零点漂移（结果区）：存储恒 ppb，CO 仪器以 ppm 计展示（÷1000 直出）；

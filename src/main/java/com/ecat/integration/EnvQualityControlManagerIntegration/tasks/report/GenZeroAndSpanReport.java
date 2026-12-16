@@ -3,10 +3,10 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report;
 import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.EcatCore;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.DeviceCoefficientDisplaySupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.PlanParamValidator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.ZeroRecordPairingService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
-import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
@@ -305,28 +305,55 @@ public class GenZeroAndSpanReport extends ReportGenerator {
             String channelPrefix = multiChannel && !channel.isEmpty() ? channel + "·" : "";
             rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准前斜率", coeff.get("slopeBefore")));
             rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准前截距", coeff.get("interceptBefore")));
-            rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准后斜率", coeff.get("slopeAfter")));
-            rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准后截距", coeff.get("interceptAfter")));
+            rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准后斜率", coeff.get("slopeAfter"),
+                    coeff.get("slopeBefore")));
+            rows.add(deviceCoefficientValueRow(sidePrefix + channelPrefix + "校准后截距", coeff.get("interceptAfter"),
+                    coeff.get("interceptBefore")));
         }
     }
 
     /** 系数行沿关键参数行形状 {tName, tValue, tRange}；值取最短十进制串（系数非浓度，不修约不加单位）。 */
     private Map<String, Object> deviceCoefficientValueRow(String name, Object value) {
+        return deviceCoefficientValueRow(name, value, null);
+    }
+
+    /**
+     * 带参照值的系数行：校准后有值且与校准前数值相等（{@code BigDecimal.compareTo}，不走包装类
+     * equals/==）→「数值（未修改）」——校准后系数与前值相同说明仪器系数未被改动，标注让读者
+     * 不把同值误读成漏报；不等只显示值；无值（含参照缺失）维持「无」。
+     */
+    private Map<String, Object> deviceCoefficientValueRow(String name, Object value, Object referenceValue) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("tName", name);
-        row.put("tValue", value == null ? "无"
-                : BigDecimal.valueOf(((Number) value).doubleValue()).stripTrailingZeros().toPlainString());
+        row.put("tValue", coefficientDisplayValue(value, referenceValue));
         row.put("tRange", "");
         return row;
     }
 
-    /** device_coeffs 快照解析：NULL 列与空白都算「没有系数」不出行；畸形 JSON 硬抛不猜。 */
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> parseDeviceCoeffs(QcmRecord record) {
-        if (record == null || record.getDeviceCoeffs() == null || record.getDeviceCoeffs().trim().isEmpty()) {
-            return Collections.emptyList();
+    private static String coefficientDisplayValue(Object value, Object referenceValue) {
+        if (value == null) {
+            return "无";
         }
-        return (List<Map<String, Object>>) (List<?>) JsonUtils.parseList(record.getDeviceCoeffs(), Map.class);
+        String shortest = BigDecimal.valueOf(((Number) value).doubleValue()).stripTrailingZeros().toPlainString();
+        if (referenceValue != null && coefficientEquals(value, referenceValue)) {
+            return shortest + "（未修改）";
+        }
+        return shortest;
+    }
+
+    /** 系数数值等值比较：经 double 统一口径后按 BigDecimal 数值比（1.0 与 1.00 同值）。 */
+    private static boolean coefficientEquals(Object value, Object referenceValue) {
+        return BigDecimal.valueOf(((Number) value).doubleValue())
+                .compareTo(BigDecimal.valueOf(((Number) referenceValue).doubleValue())) == 0;
+    }
+
+    /**
+     * device_coeffs 快照解析（含只检查记录的校准后系数展示推导）：NULL 列与空白都算「没有系数」
+     * 不出行；畸形 JSON 硬抛不猜。推导规则唯一面在 {@link DeviceCoefficientDisplaySupport}，
+     * 详情读出与报告共用，不各写一套。
+     */
+    private static List<Map<String, Object>> parseDeviceCoeffs(QcmRecord record) {
+        return DeviceCoefficientDisplaySupport.forDisplay(record);
     }
 
     /**

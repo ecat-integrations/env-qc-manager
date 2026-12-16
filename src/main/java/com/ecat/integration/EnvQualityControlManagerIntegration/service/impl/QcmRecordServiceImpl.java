@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.DeviceCoefficientDisplaySupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.QcmExecutionOrchestrator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.StopOutcome;
@@ -265,7 +266,7 @@ public class QcmRecordServiceImpl implements IQcmRecordService
         if (record == null) {
             return record;
         }
-        record.setDeviceCoeffs(roundDeviceCoeffsForDisplay(record.getDeviceCoeffs(), record.getId()));
+        record.setDeviceCoeffs(roundDeviceCoeffsForDisplay(record));
         if (record.getZeroResponsePpb() != null) {
             record.setZeroResponsePpb(record.getZeroResponsePpb()
                     .setScale(ReportFormatSupport.DISPLAY_DECIMALS, ReportFormatSupport.DISPLAY_ROUNDING));
@@ -277,6 +278,9 @@ public class QcmRecordServiceImpl implements IQcmRecordService
         if (root.isEmpty()) {
             return record;
         }
+        // 窗口分钟推导须在分钟读出改写前执行：以 atMinute 落库 UTC ISO 串锚定，产出的 windowMinutes
+        // 随后与 atMinute 同经分钟键改写转站点时区展示串（单一格式化路径，展示串必然同款）
+        attachWindowMinutesInPlace(root);
         formatLogMinuteKeysForDisplayInPlace(root);
         roundMetricsInPlace(root);
         roundStabilityTracesInPlace(root);
@@ -294,24 +298,26 @@ public class QcmRecordServiceImpl implements IQcmRecordService
         return record;
     }
 
-    /** 设备系数读出修约（详情展示面；存储与 SDK 走 {@link #selectQcmRecordById} 的原值不动）：四个数值字段
-     * 非 null 按指标位数修约（斜率 2 位、截距 3 位）、校准后未发生的 null 如实保留，channel/reason 文本不动。NULL/空白原样返回
-     * （无快照的存量记录如实为 null）。畸形 JSON/元素形态不符回退原串并带 recordId 告警——读出口（列表+
-     * 单条详情）一条坏行不得让整页 500、坏行反而不可见；原串回退保证坏行可见、系数错用风险由告警暴露
+    /** 设备系数读出塑形（详情展示面；存储与 SDK 走 {@link #selectQcmRecordById} 的原值不动）：
+     * 先经 {@link DeviceCoefficientDisplaySupport#forDisplay} 应用只检查记录的校准后系数展示推导
+     * （规则唯一面与报告共用），再对四个数值字段按指标位数修约（斜率 2 位、截距 3 位），
+     * channel/reason 文本不动。NULL/空白原样返回（无快照的存量记录如实为 null）。畸形 JSON/
+     * 元素形态不符回退原串并带 recordId 告警——读出口（列表+单条详情）一条坏行不得让整页 500、
+     * 坏行反而不可见；原串回退保证坏行可见、系数错用风险由告警暴露
      * （SDK 契约面 parseDeviceCoefficients 维持硬抛）。 */
-    private static String roundDeviceCoeffsForDisplay(String deviceCoeffsJson, Long recordId) {
+    private static String roundDeviceCoeffsForDisplay(QcmRecord record) {
+        String deviceCoeffsJson = record.getDeviceCoeffs();
         if (deviceCoeffsJson == null || deviceCoeffsJson.trim().isEmpty()) {
             return deviceCoeffsJson;
         }
         try {
-            List<Object> rows = JsonUtils.parseList(deviceCoeffsJson, Object.class);
+            List<Map<String, Object>> rows = DeviceCoefficientDisplaySupport.forDisplay(record);
             List<Object> shaped = new ArrayList<>(rows.size());
-            for (Object row : rows) {
-                Map<?, ?> coeff = (Map<?, ?>) row;
-                // LinkedHashMap 保持写入侧六键序：重塑串键序与落库串一致，展示/比对确定性不降级
+            for (Map<String, Object> coeff : rows) {
+                // 解析 Map 保持写入侧六键序：重塑串键序与落库串一致，展示/比对确定性不降级
                 Map<String, Object> shapedRow = new LinkedHashMap<>(coeff.size());
-                for (Map.Entry<?, ?> entry : coeff.entrySet()) {
-                    String key = String.valueOf(entry.getKey());
+                for (Map.Entry<String, Object> entry : coeff.entrySet()) {
+                    String key = entry.getKey();
                     // 系数键位数与结果区同规则：斜率 2 位、截距 3 位（配置源 QcNumericRules）——两个展示面对同一系数位数一致
                     shapedRow.put(key, DEVICE_COEFF_NUMERIC_KEYS.contains(key) && entry.getValue() instanceof Number
                             ? roundScaled(entry.getValue(), scaleForMetricKey(key))
@@ -321,7 +327,7 @@ public class QcmRecordServiceImpl implements IQcmRecordService
             }
             return JsonUtils.toJsonString(shaped);
         } catch (RuntimeException e) {
-            log.warn("device_coeffs 非法 JSON，读出回退原串（坏行可见不拖垮整页）: recordId={}", recordId, e);
+            log.warn("device_coeffs 非法 JSON，读出回退原串（坏行可见不拖垮整页）: recordId={}", record.getId(), e);
             return deviceCoeffsJson;
         }
     }
@@ -381,6 +387,62 @@ public class QcmRecordServiceImpl implements IQcmRecordService
             }
         }
         return false;
+    }
+
+    /**
+     * 稳定度轨迹评估项补 windowMinutes（详情展示面）：窗口=截至 atMinute 的连续 x 条有值分钟
+     * （composer 侧窗口取注册前缀的末 x 条，第 i 个窗口值对应 atMinute−(x−1−i) 分钟、末位即
+     * atMinute），前端渲染「分钟→窗口值」需要逐值分钟而落库契约没有该键，读出按 windowValues
+     * 长度推导补齐；存量无轨迹自然不落键。须在分钟读出改写前执行（以 atMinute 落库 UTC ISO 串
+     * 锚定）；atMinute 非 ISO 时刻串或 windowValues 缺失的评估项不落键，不猜形态。
+     * 递归下钻与 {@link #roundStabilityTracesInPlace} 同构：单轨迹与轨迹数组同一代码路径一并覆盖。
+     */
+    private static void attachWindowMinutesInPlace(Map<String, Object> metrics) {
+        for (Object value : metrics.values()) {
+            attachWindowMinutesValueInPlace(value);
+        }
+    }
+
+    private static void attachWindowMinutesValueInPlace(Object value) {
+        if (value instanceof Map) {
+            Map<String, Object> map = castMap(value);
+            Object evaluations = map.get("evaluations");
+            if (evaluations instanceof List) {
+                for (Object evaluation : (List<?>) evaluations) {
+                    if (evaluation instanceof Map) {
+                        attachWindowMinutesToEvaluation(castMap(evaluation));
+                    }
+                }
+            }
+            for (Object child : map.values()) {
+                attachWindowMinutesValueInPlace(child);
+            }
+        } else if (value instanceof List) {
+            for (Object item : (List<?>) value) {
+                attachWindowMinutesValueInPlace(item);
+            }
+        }
+    }
+
+    /** 单评估项窗口分钟推导：产出与 windowValues 等长同序的 UTC ISO 串列表，随分钟键改写统一转展示串。 */
+    private static void attachWindowMinutesToEvaluation(Map<String, Object> evaluation) {
+        Object atMinute = evaluation.get("atMinute");
+        Object windowValues = evaluation.get("windowValues");
+        if (!(atMinute instanceof String) || !(windowValues instanceof List)) {
+            return;
+        }
+        Instant anchor;
+        try {
+            anchor = Instant.parse((String) atMinute);
+        } catch (DateTimeParseException e) {
+            return;
+        }
+        int windowSize = ((List<?>) windowValues).size();
+        List<String> windowMinutes = new ArrayList<>(windowSize);
+        for (int i = 0; i < windowSize; i++) {
+            windowMinutes.add(anchor.minusSeconds((windowSize - 1 - i) * 60L).toString());
+        }
+        evaluation.put("windowMinutes", windowMinutes);
     }
 
     /**

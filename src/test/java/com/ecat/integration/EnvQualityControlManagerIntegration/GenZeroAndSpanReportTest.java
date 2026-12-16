@@ -617,6 +617,40 @@ class GenZeroAndSpanReportTest {
         assertEquals("跨度·NOX·校准后斜率", tail.get(14).get("tName"));
     }
 
+    @Test
+    void keyParameters_coeffRows_afterEqualsBefore_markedUnmodified() {
+        // 校准后系数与校准前同值（数值比较）→「数值（未修改）」；不同 → 裸值；校准前行不加标注
+        Map<String, Object> unchanged = contentOf(genWithCoeffs(singleChannel("SO2", 1.023f, 0.4f, 1.023f, 0.4f)));
+        List<Map<String, Object>> unchangedTail = tailRows(unchanged, 4);
+        assertEquals("1.023（未修改）", unchangedTail.get(2).get("tValue"), "校准后斜率与前值同值→标注未修改");
+        assertEquals("0.4（未修改）", unchangedTail.get(3).get("tValue"), "校准后截距与前值同值→标注未修改");
+        assertEquals("1.023", unchangedTail.get(0).get("tValue"), "校准前斜率行不加标注");
+        assertEquals("0.4", unchangedTail.get(1).get("tValue"), "校准前截距行不加标注");
+
+        Map<String, Object> changed = contentOf(genWithCoeffs(singleChannel("SO2", 1.023f, 0.4f, 1.5f, 0.3f)));
+        List<Map<String, Object>> changedTail = tailRows(changed, 4);
+        assertEquals("1.5", changedTail.get(2).get("tValue"), "校准后斜率与前值不同→裸值");
+        assertEquals("0.3", changedTail.get(3).get("tValue"), "校准后截距与前值不同→裸值");
+    }
+
+    @Test
+    void keyParameters_coeffRows_checkOnlyDerivesAfterFromBefore() {
+        // 只检查任务（码 8/9）契约不下发自动校准，校准后系数快照 null 是「未发生校准」而非「没有值」：
+        // 展示推导 after := before，与前值同值落「（未修改）」；检查及校准任务（码 0/1）null 维持「无」不推导。
+        // 跨度侧只检查落码 9（跨度族），码 8 属零点族——族归属决定报告行位，推导规则与族无关。
+        QcmRecord zero = zeroUnchecked(0.2);
+        zero.setDeviceCoeffs(singleChannel("SO2", 1.023f, 0.4f, null, null));
+        QcmRecord span = createSpanCheckRecord("1");
+        span.setQualityControlType("9");
+        span.setExecutionLog(spanCheckLog(400.4, 400.0, 0.1));
+        span.setDriftFormula(ZeroRecordPairingService.DRIFT_FORMULA_SPAN_ONLY);
+        span.setDeviceCoeffs(singleChannel("SO2", 1.023f, 0.4f, null, null));
+        List<Map<String, Object>> tail = tailRows(contentOf(gen(zero, span)), 8);
+        assertEquals("无", tail.get(2).get("tValue"), "检查及校准记录（码 0）校准后 null 维持「无」");
+        assertEquals("1.023（未修改）", tail.get(6).get("tValue"), "只检查记录（码 9）校准后斜率推导为前值并标注未修改");
+        assertEquals("0.4（未修改）", tail.get(7).get("tValue"), "只检查记录（码 9）校准后截距推导为前值并标注未修改");
+    }
+
     // ==================== 辅助方法 ====================
 
     /**

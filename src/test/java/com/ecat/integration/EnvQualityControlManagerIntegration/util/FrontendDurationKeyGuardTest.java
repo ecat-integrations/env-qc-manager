@@ -61,7 +61,9 @@ class FrontendDurationKeyGuardTest {
     @Test
     void detailDialogAndReports_renderMinuteAndStability() throws Exception {
         String detail = read("records/components/ExecutionLogDetailDialog.vue");
-        assertTrue(detail.contains("deviceValueMinute") && detail.contains("稳定结论") && detail.contains("评估分钟"));
+        // 稳定度分钟的承载点=「稳定数据」表的 windowMinutes 时间列（逐次评估的「评估分钟」列已随轨迹表移除，
+        // 详情只展示最后一次评估）；取值分钟/稳定结论仍在参数列表
+        assertTrue(detail.contains("deviceValueMinute") && detail.contains("稳定结论") && detail.contains("windowMinutes"));
         for (SdkDurationKey k : SdkDurationKey.values()) {                      // 含废弃键：存量记录的任务参数仍须可读
             assertTrue(Pattern.compile("(?m)^\\s*" + k.getKey() + ": '").matcher(detail).find(), "任务参数标签缺: " + k.getKey());
         }

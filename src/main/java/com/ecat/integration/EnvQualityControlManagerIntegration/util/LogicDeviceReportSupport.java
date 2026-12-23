@@ -8,6 +8,7 @@ import com.ecat.integration.logicdevice.LogicState.LogicAttributeDefine;
 import com.ecat.core.State.AttributeClass;
 import com.ecat.core.State.Unit.AirVolumeUnit;
 import com.ecat.core.State.UnitInfo;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcNumericRules;
 import com.ecat.integration.EnvQualityControlManagerIntegration.logic.LogicDeviceBindingIds;
 import com.ecat.integration.EnvQualityControlManagerIntegration.logic.LogicDeviceBindingIds.EntryId;
 import com.ecat.integration.EnvQualityControlManagerIntegration.logic.LogicDeviceBindingIds.GasKey;
@@ -163,7 +164,8 @@ public final class LogicDeviceReportSupport {
             return d + " °C";
         }
         if (matchesPrimaryGasConcentration(parameterName, ac)) {
-            return d + ("CO".equalsIgnoreCase(nullSafe(parameterName).trim()) ? " ppm" : " ppb");
+            return d + " " + QcNumericRules.rules()
+                    .concentrationUnit(QcmGasResolver.fromParameter(nullSafe(parameterName).trim())).getName();
         }
         return d;
     }

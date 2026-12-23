@@ -2,15 +2,17 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report;
 
 import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.EcatCore;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.AccuracyMeasurement;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQuantity;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStability;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStandardGas;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTimedQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
-import com.ecat.integration.EnvQualityControlManagerIntegration.service.PlanParamValidator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
-import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Getter;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,33 +20,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendConcUnit;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloat;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatListCompressingMinutes;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.DISPLAY_DECIMALS;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.DISPLAY_ROUNDING;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.ensurePercentSuffix;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatFloatListWithConcUnit;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatPpbInterceptForDisplay;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatRelativeStandardDeviationPercent;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.loggedParams;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.logListValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.metricString;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteListFromLog;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteOffsetListAligned;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.percentMachineValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.ppbInterceptReportNumber;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.bareValueText;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedDisplaySeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMachineValues;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMinuteSeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.displayText;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineNum;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineUnitPercent;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.readingTimeoutRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.reportConcUnitKey;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.stdGasMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.seriesTimeoutRemarkLines;
 
 /**
  * GenAccuracyReport
  * <p>生成仪器准确度审核记录表</p>
+ * <p>数据格单一来源（D43/D47）：表格/曲线/平均相对误差全部从装配器产出的
+ * {@link AccuracyMeasurement} 派生（{@code SdkQuantity.display()} 即报告文本）；读数序列按 R3
+ * 哨兵压缩渲染（value==null 位跳过，结构保条不变，_minute 同步压缩）。点表缺失的存量记录
+ * 表格为空（点表是序列的派生面——存量语义，变化表已列）。</p>
  * @author caohongbo
  * @version 1.0
  */
@@ -54,11 +47,10 @@ public class GenAccuracyReport extends ReportGenerator {
 
     private final QcmRecord qcRecord;
 
-    /** 读数取值分钟（与 deviceValues 逐位对齐，哨兵轮缺位 null）与超时说明行（parseRecordToReport 定格）。 */
-    private List<Instant> responseMinutes = Collections.emptyList();
-    /** 展示 _minute 用的分钟表：与压缩后读数等长逐位对齐（null 读数位连同分钟一起丢弃）；
-     * 超时说明行按源位对齐仍用 responseMinutes，两表各事其主不混用。 */
-    private List<Instant> responseDisplayMinutes = new ArrayList<>();
+    /** measurement（parseRecordToReport 装配定格，constructReportContent 消费）。 */
+    private AccuracyMeasurement measurement;
+
+    /** 超时说明行（parseRecordToReport 定格）。 */
     private List<String> timeoutRemarkLines = Collections.emptyList();
 
     @Getter
@@ -95,51 +87,51 @@ public class GenAccuracyReport extends ReportGenerator {
             applyStandardGasSourceAndNo(report, param, record);
             refreshReportGasSourceAndNoCombined(report);
         }
-        DeviceBase device = param != null ? getDeviceInfo(param) : null;
-        if (device != null) {
-            report.setInstrumentName(device.getName() != null ? device.getName() : "");
-            report.setInstrumentNo(device.getSn() != null ? device.getSn() : "");
-            report.setInstrumentNameAndNo(
-                    (device.getName() != null ? device.getName() : "") + (device.getSn() != null ? device.getSn() : ""));
-            report.setReportName(device.getName() + report.getReportName());
-        } else {
-            report.setInstrumentName("");
-            report.setInstrumentNo("");
-            report.setInstrumentNameAndNo("");
-            report.setReportName(report.getReportName());
-        }
-        String executionLog = record.getExecutionLog();
-        Map<String, Object> executionLogMap = QualityControlExecutionLogHelper.metricsForReport(executionLog);
+        String[] instrument = resolveInstrumentNameAndNo(record, param);
+        report.setInstrumentName(instrument[0]);
+        report.setInstrumentNo(instrument[1]);
+        report.setInstrumentNameAndNo(instrument[0] + instrument[1]);
+        report.setReportName(instrument[0] + report.getReportName());
         report.setFormula("Y = aX + b");
-        report.setA(metricString(executionLogMap, "slope"));
-        report.setB(metricString(executionLogMap, "intercept"));
-        report.setR(metricString(executionLogMap, "correlation"));
-        report.setAverageRelativeError(metricString(executionLogMap, "relativeError"));
-        // 平均相对误差机器值：与展示串赋值同源（同一 execution_log 键），经统一 3 位修约落孪生字段
-        ReportValue relativeErrorMachine = percentMachineValue(executionLogMap.get("relativeError"));
-        report.setAverageRelativeErrorNum(relativeErrorMachine.getNum());
-        report.setAverageRelativeErrorUnit(relativeErrorMachine.getUnit());
 
-        List<Float> gasConcentrationInput = convertToFloatList(executionLogMap.get("stdValues"));
-        report.setGasConcentrationsInput(gasConcentrationInput);
-        // 读数与分钟同步压缩（中间 null 哨兵位连同其分钟一起丢弃），展示 _minute 不错位
-        List<Float> instrumentResponse = convertToFloatListCompressingMinutes("deviceValueMinutes",
-                executionLogMap.get("deviceValues"), executionLogMap.get("deviceValueMinutes"), responseDisplayMinutes);
-        report.setInstrumentResponses(instrumentResponse);
-        // 超时说明行按源位对齐（轨迹含哨兵 null 轮），分钟用未压缩原表；等待秒数取本记录 params 留痕的有效配置值（单组无组名前缀）
-        responseMinutes = minuteListFromLog("deviceValueMinutes", executionLogMap.get("deviceValueMinutes"));
-        timeoutRemarkLines = readingTimeoutRemarkLines("",
-                logListValue("stabilities", executionLogMap.get("stabilities")),
-                responseMinutes,
-                PlanParamValidator.effectiveStableMaxWaitSeconds(loggedParams(executionLog)));
+        // 受理定格钢瓶快照（SDK 头字段同一装配）
+        SdkStandardGas stdGas = standardGasOfFirst(record);
+        SdkQuantity gasConc = stdGas != null ? stdGas.getConcentration() : null;
+        report.setGasConcentration(displayText(gasConc));
+        report.setGasConcentrationNum(machineNum(gasConc));
+        report.setGasConcentrationUnit(gasConc != null ? gasConc.getUnitName() : null);
 
-        String cylinderConc = param != null ? resolveReportStdGasConcentration(record) : "";
-        report.setGasConcentration(cylinderConc);
+        measurement = (AccuracyMeasurement) measurementOf(record);
+        timeoutRemarkLines = seriesTimeoutRemarkLines(record, "", pointStabilities(), sourceMinutes());
 
-        boolean pass = QualityControlExecutionLogHelper.readBoolean(executionLogMap, "isPass");
+        boolean pass = Boolean.TRUE.equals(record.getIsPass());
         report.setCalibrationResult(pass ? "合格" : "不合格");
 
         return report;
+    }
+
+    /** 逐位稳定度面（超时说明行判据，与读数同源同位）。 */
+    private List<SdkStability> pointStabilities() {
+        List<SdkStability> out = new ArrayList<>();
+        if (measurement == null || measurement.getPoints() == null) {
+            return out;
+        }
+        for (AccuracyMeasurement.Point point : measurement.getPoints()) {
+            out.add(point != null ? point.getStability() : null);
+        }
+        return out;
+    }
+
+    /** 读数源位分钟表（含哨兵位）：超时说明行按源位对齐轨迹，与压缩展示面各事其主。 */
+    private List<Instant> sourceMinutes() {
+        List<Instant> out = new ArrayList<>();
+        if (measurement == null || measurement.getPoints() == null) {
+            return out;
+        }
+        for (AccuracyMeasurement.Point point : measurement.getPoints()) {
+            out.add(point != null && point.getReading() != null ? point.getReading().getMinute() : null);
+        }
+        return out;
     }
 
     /**
@@ -164,39 +156,47 @@ public class GenAccuracyReport extends ReportGenerator {
         instrumentInfo.put("gas_source_and_no", report.getGasSourceAndNo());
         instrumentInfo.put("gas_source", report.getGasSource());
         instrumentInfo.put("gas_no", report.getGasNo());
-        instrumentInfo.put("gas_concentration", appendConcUnit(report.getGasConcentration(), gasCode));
-        putMachineValue(instrumentInfo, "gas_concentration", stdGasMachineValue(gasCode, qcRecord));
-        boolean pass = qcRecord != null && QualityControlExecutionLogHelper.readIsPass(qcRecord.getExecutionLog());
+        instrumentInfo.put("gas_concentration", report.getGasConcentration());
+        instrumentInfo.put("gas_concentration_num", report.getGasConcentrationNum());
+        instrumentInfo.put("gas_concentration_unit", report.getGasConcentrationUnit());
+        boolean pass = qcRecord != null && Boolean.TRUE.equals(qcRecord.getIsPass());
         instrumentInfo.put("qc_stamp", pass ? "pass" : "fail");
         reportContent.put("instrument_info", instrumentInfo);
 
-        reportContent.put("gas_concentrations_input", formatFloatListWithConcUnit(report.getGasConcentrationsInput(), gasCode));
-        putMachineList(reportContent, "gas_concentrations_input", readingMachineList(report.getGasConcentrationsInput(), gasCode));
-        reportContent.put("instrument_responses", formatFloatListWithConcUnit(report.getInstrumentResponses(), gasCode));
-        putMachineList(reportContent, "instrument_responses", readingMachineList(report.getInstrumentResponses(), gasCode));
+        List<AccuracyMeasurement.Point> points = measurement != null && measurement.getPoints() != null
+                ? measurement.getPoints() : Collections.<AccuracyMeasurement.Point>emptyList();
+        List<String> conc = new ArrayList<>();
+        List<SdkTimedQuantity> readings = new ArrayList<>();
+        for (AccuracyMeasurement.Point point : points) {
+            conc.add(displayText(point != null ? point.getStandardConcentration() : null));
+            readings.add(point != null ? point.getReading() : null);
+        }
+        reportContent.put("gas_concentrations_input", conc);
+        putMachineList(reportContent, "gas_concentrations_input", machineList(points));
+        reportContent.put("instrument_responses", compressedDisplaySeries(readings));
+        putMachineList(reportContent, "instrument_responses", compressedMachineValues(readings));
         // 读数取值分钟键：与展示/_num 列表逐位等长（无补空），无分钟位补 null
-        reportContent.put("instrument_responses_minute", minuteOffsetListAligned(responseDisplayMinutes,
-                report.getInstrumentResponses() != null ? report.getInstrumentResponses().size() : 0));
+        reportContent.put("instrument_responses_minute", compressedMinuteSeries(readings));
 
+        // 拟合曲线量格（R7+展示口径 A 表）：a/b/r 裸值（系数按分析仪口径不带单位，已修约值去尾零），
+        // 机器键=量值；机器值键 _num 不变（a/b/r 均不配单位键）
+        SdkQuantity slope = measurement != null ? measurement.getSlope() : null;
+        SdkQuantity intercept = measurement != null ? measurement.getIntercept() : null;
+        SdkQuantity correlation = measurement != null ? measurement.getCorrelation() : null;
         Map<String, Object> calibrationCurve = new HashMap<>();
         calibrationCurve.put("formula", report.getFormula());
-        calibrationCurve.put("a", report.getA());
-        calibrationCurve.put("b", formatPpbInterceptForDisplay(report.getB(), gasCode));
-        calibrationCurve.put("r", report.getR());
-        // 曲线机器键：a/r 无量纲不配单位键；b 与展示串同一换算源（CO 已 ÷1000），单位键随展示口径
-        calibrationCurve.put("a_num", parseCurveNumber(report.getA(), com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_SLOPE));
-        calibrationCurve.put("b_num", curveInterceptNumber(report.getB(), gasCode));
-        calibrationCurve.put("b_unit", reportConcUnitKey(gasCode));
-        calibrationCurve.put("r_num", parseCurveNumber(report.getR(), com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_CORRELATION));
+        calibrationCurve.put("a", bareValueText(slope));
+        calibrationCurve.put("b", bareValueText(intercept));
+        calibrationCurve.put("r", bareValueText(correlation));
+        calibrationCurve.put("a_num", machineNum(slope));
+        calibrationCurve.put("b_num", machineNum(intercept));
+        calibrationCurve.put("r_num", machineNum(correlation));
         reportContent.put("calibration_curve", calibrationCurve);
 
-        Float relF = convertToFloat(report.getAverageRelativeError());
-        String relDisp = relF != null
-                ? formatRelativeStandardDeviationPercent(relF)
-                : ensurePercentSuffix(report.getAverageRelativeError());
-        reportContent.put("average_relative_error", relDisp);
-        reportContent.put("average_relative_error_num", report.getAverageRelativeErrorNum());
-        reportContent.put("average_relative_error_unit", report.getAverageRelativeErrorUnit());
+        SdkQuantity relativeError = measurement != null ? measurement.getRelativeError() : null;
+        reportContent.put("average_relative_error", displayText(relativeError));
+        reportContent.put("average_relative_error_num", machineNum(relativeError));
+        reportContent.put("average_relative_error_unit", machineUnitPercent(relativeError));
         reportContent.put("calibration_result", report.getCalibrationResult());
         reportContent.put("audit_result", report.getCalibrationResult());
         // 备注只在末尾追加超时取值说明行，既有内容原样保留
@@ -207,35 +207,15 @@ public class GenAccuracyReport extends ReportGenerator {
         return reportContent;
     }
 
-    /** 读数列表机器值：逐值走 {@code ReportValue.reading}，与展示串同源同修约；null 入参为空列表。 */
-    private static List<ReportValue> readingMachineList(List<Float> values, String gasTypeCode) {
+    /** 标气浓度行机器值列表：逐点量直取（缺点/缺量落空占位，单位照常）。 */
+    private List<ReportValue> machineList(List<AccuracyMeasurement.Point> points) {
+        String gasCode = report.getGasType();
         List<ReportValue> machine = new ArrayList<>();
-        if (values == null) {
-            return machine;
-        }
-        for (Float v : values) {
-            machine.add(ReportValue.reading(v, gasTypeCode));
+        for (AccuracyMeasurement.Point point : points) {
+            SdkQuantity std = point != null ? point.getStandardConcentration() : null;
+            machine.add(std != null && std.getValue() != null ? ReportValue.of(std)
+                    : ReportValue.empty(ReportFormatSupport.reportConcUnitKey(gasCode)));
         }
         return machine;
-    }
-
-    /** 曲线无量纲系数机器值：按指标位数修约（斜率 a 2 位、相关系数 r 3 位——配置源 QcNumericRules），否则 null（不配单位键）。 */
-    private static BigDecimal parseCurveNumber(String raw, com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric metric) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return null;
-        }
-        try {
-            return new BigDecimal(Double.parseDouble(raw.trim()) + "")
-                    .setScale(ReportFormatSupport.rules().metricDecimals(metric), DISPLAY_ROUNDING);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    /** 曲线截距 b 机器值：与展示串同一换算源（ppbInterceptReportNumber，CO 已 ÷1000）再按 CURVE_INTERCEPT（3 位）修约。 */
-    private static BigDecimal curveInterceptNumber(String raw, String gasTypeCode) {
-        Double v = ppbInterceptReportNumber(raw, gasTypeCode);
-        return v != null ? new BigDecimal(Double.toString(v))
-                .setScale(ReportFormatSupport.rules().metricDecimals(com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric.CURVE_INTERCEPT), DISPLAY_ROUNDING) : null;
     }
 }

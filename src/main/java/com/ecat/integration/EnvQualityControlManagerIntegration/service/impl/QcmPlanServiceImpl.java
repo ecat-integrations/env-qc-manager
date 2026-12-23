@@ -2,9 +2,11 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.service.impl;
 
 import com.ecat.core.EcatCore;
 import com.ecat.core.Utils.DateTimeUtils;
+import com.ecat.core.State.Unit.AirVolumeUnit;
 import com.ecat.integration.EnvCalibrationComposerIntegration.EnvCalibrationComposerIntegration;
 import com.ecat.integration.EnvCalibrationComposerIntegration.ExecutorType;
 import com.ecat.integration.EnvCalibrationComposerIntegration.PhaseInfo;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanEstimateDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanEstimateResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
@@ -22,6 +24,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmPlan
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.BatchResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.QcExecutionRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QcmGasResolver;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -239,12 +242,11 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
      * 禁止 qcm 复制 percent×range 公式）；零点单点 0；跨度单点取 flowParams 的
      * spanConcentrationPpb（用户值或默认）；其余类型空表。composer 返回的
      * PointConcentration 在此映射为 qcm 自有 PointEstimate（@Service bean 签名
-     * 不得引用 composer 类型，G-BUG-13），单位规则后端统一：CO → ppm（ppb/1000，
-     * 至多 3 位小数去尾零），其余 → ppb（整数或去尾零）。
+     * 不得引用 composer 类型，G-BUG-13），值/单位经量工厂按气种换算修约
+     * （HALF_EVEN：CO → ppm 3 位，其余 → ppb 2 位，去尾零）。
      */
     private List<PlanEstimateResult.PointEstimate> estimatePoints(
             QualityControlTypeEnum qcEnum, String instrument, Map<String, Object> flowParams) {
-        boolean co = "CO".equalsIgnoreCase(instrument);
         String code = qcEnum.getCode();
         if (QualityControlTypeEnum.MULTI_CHECK.getCode().equals(code)
                 || QualityControlTypeEnum.ACCURACY_CHECK.getCode().equals(code)) {
@@ -255,7 +257,7 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
                     flowParams.isEmpty() ? null : flowParams);
             List<PlanEstimateResult.PointEstimate> points = new ArrayList<>(source.size());
             for (EnvCalibrationComposerIntegration.PointConcentration point : source) {
-                points.add(toPointEstimate(point.percent, point.concentrationPpb, co));
+                points.add(toPointEstimate(point.percent, point.concentrationPpb, instrument));
             }
             return points;
         }
@@ -263,25 +265,22 @@ public class QcmPlanServiceImpl implements IQcmPlanService {
         // 零点两类型（码 7/10），而多仪器行预估无单点语义（零点浓度表不适配多气行，走下方空表
         // 路径），按族判断会给既有 multi 类型凭空多出一条 0 ppb 点位
         if (qcEnum == QualityControlTypeEnum.ZERO_CHECK || qcEnum == QualityControlTypeEnum.ZERO_CHECK_ONLY) {
-            return Collections.singletonList(toPointEstimate(0.0d, 0.0d, co));
+            return Collections.singletonList(toPointEstimate(0.0d, 0.0d, instrument));
         }
         if (qcEnum == QualityControlTypeEnum.SPAN_CHECK || qcEnum == QualityControlTypeEnum.SPAN_CHECK_ONLY) {
             // 绝对标气浓度无百分语义（percent=null）；值已由 buildFlowParams 归一（用户值或默认）
             float spanPpb = (Float) flowParams.get("spanConcentrationPpb");
-            return Collections.singletonList(toPointEstimate(null, spanPpb, co));
+            return Collections.singletonList(toPointEstimate(null, spanPpb, instrument));
         }
         return Collections.emptyList();
     }
 
-    /** composer 点 → qcm 展示点：单位换算（CO→ppm / 其余→ppb）+ 去尾零格式化。 */
-    private static PlanEstimateResult.PointEstimate toPointEstimate(Double percent, double concentrationPpb, boolean co) {
-        String unit = co ? "ppm" : "ppb";
-        java.math.BigDecimal value = co
-                ? java.math.BigDecimal.valueOf(concentrationPpb).divide(java.math.BigDecimal.valueOf(1000), 3,
-                        java.math.RoundingMode.DOWN)
-                : java.math.BigDecimal.valueOf(concentrationPpb).setScale(3, java.math.RoundingMode.DOWN);
+    /** composer 点 → qcm 展示点：值/单位经量工厂按气种换算修约 + 去尾零格式化。 */
+    private static PlanEstimateResult.PointEstimate toPointEstimate(Double percent, double concentrationPpb,
+                                                                    String instrument) {
+        QcQuantity q = QcQuantity.of(QcmGasResolver.fromParameter(instrument), concentrationPpb, AirVolumeUnit.PPB);
         return new PlanEstimateResult.PointEstimate(percent, concentrationPpb,
-                value.stripTrailingZeros().toPlainString(), unit);
+                q.getValue().stripTrailingZeros().toPlainString(), q.getUnitName());
     }
 
     @Override

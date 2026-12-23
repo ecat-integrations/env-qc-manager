@@ -93,6 +93,26 @@ public interface QcmRecordMapper {
                                           @Param("limit") int limit);
 
     /**
+     * SDK 分型分页查询（设计稿 §1.3，{@code queryResultsByFilter(SdkResultQuery)} 专用）：
+     * 条件维度 = {@link #selectByFilter} 全集 + planId/executionStatus；{@code qcTypeCodes}
+     * 是分型圈定的类型码集（用户 qcType 子过滤为单元素集）——行类型集在 SQL 边界收口，
+     * 混型行不进 measurement 装配；排序 {@code start_time desc, id desc}（时间键+id 全序，
+     * 翻页不漏行/重行）；{@code limit #{limit} offset #{offset}} 页切片（offset 由调用方按
+     * index×size 换算，0 基）。无行数上限探测——分页本身封顶单页行数，与
+     * {@link #selectByFilter} 的「超限 IAE」语义不同。
+     */
+    List<QcmRecord> selectByFilterPaged(@Param("begin") Instant begin,
+                                        @Param("end") Instant end,
+                                        @Param("qcTypeCodes") List<String> qcTypeCodes,
+                                        @Param("instrument") String instrument,
+                                        @Param("batchId") String batchId,
+                                        @Param("triggerRequestId") String triggerRequestId,
+                                        @Param("planId") Long planId,
+                                        @Param("executionStatus") Integer executionStatus,
+                                        @Param("limit") int limit,
+                                        @Param("offset") int offset);
+
+    /**
      * 跨度触发前的零点配对查询（ZeroRecordPairingService 专用）：同参数、零点族落库码
      * （调用方由 QualityControlTypeEnum.isZeroFamily() 派生，不在 SQL 写死）、执行成功
      * （execution_status=2）、start_time 半开窗 [dayStart, before)（同自然日且严格早于触发时刻），

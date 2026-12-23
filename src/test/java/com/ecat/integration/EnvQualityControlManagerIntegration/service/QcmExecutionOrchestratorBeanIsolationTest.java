@@ -60,6 +60,24 @@ class QcmExecutionOrchestratorBeanIsolationTest {
         }
     }
 
+    /**
+     * 量契约词汇显式锁（工单 F：清单 bean 不引用 QcQuantity/QcGas）：量装配/换算只进
+     * 非 bean 协作类（MeasurementAssembler / 报告 Gen* / SDK impl），4 bean 对量词汇的
+     * 任何引用形态（含 QcMetric）都按上一测试同一隔离语义显式拒绝。
+     */
+    @Test
+    void beanClassBytecode_mustNotReferenceComposerQuantityVocabulary() throws IOException {
+        List<String> quantityVocabulary = Arrays.asList("QcQuantity", "QcGas", "QcMetric");
+        for (Class<?> beanClass : BEAN_CLASSES) {
+            String binary = new String(readResource(beanClass.getName()), StandardCharsets.ISO_8859_1);
+            for (String type : quantityVocabulary) {
+                assertFalse(binary.contains(type),
+                        beanClass.getSimpleName() + " 字节码引用了量契约词汇 " + type
+                                + "——量装配/换算应收敛到非 bean 协作类");
+            }
+        }
+    }
+
     /** 镜像生产内省（Spring bean 创建期的 getDeclaredMethods 链路）在 composer 缺席时必须可完成。 */
     @Test
     void beanIntrospection_underClassLoaderWithoutComposer_mustNotThrow() throws Exception {

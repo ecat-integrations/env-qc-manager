@@ -80,10 +80,10 @@ function buildOption(s) {
         if (!first) {
           return '';
         }
-        // 异常点是数据对象、正常点是裸值，两种形态统一取值；缺值桶显 —（跳点可见）
+        // 异常点是数据对象、正常点是裸值，两种形态统一取值；缺值桶显 -（跳点可见，半角连字符与全局空值占位同口径）
         const raw = first.data;
         const v = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw.value : raw;
-        const valText = (v === null || v === undefined) ? '—' : `${v}${unit ? ' ' + unit : ''}`;
+        const valText = (v === null || v === undefined) ? '-' : `${v}${unit ? ' ' + unit : ''}`;
         const markText = raw && typeof raw === 'object' && raw.tags ? `（标记：${raw.tags}）` : '';
         return `${first.axisValue}<br/>${first.marker}${valText}${markText}`;
       }

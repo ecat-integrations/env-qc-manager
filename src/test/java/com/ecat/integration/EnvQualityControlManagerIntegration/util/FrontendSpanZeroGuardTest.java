@@ -34,7 +34,10 @@ class FrontendSpanZeroGuardTest {
         String d2 = read("report/ReportD2ZeroSpanCheck.vue");
         assertTrue(d2.contains("span_zero_note"), "零跨报告组件须渲染说明行键");
         String detail = read("records/components/ExecutionLogDetailDialog.vue");
-        assertTrue(detail.contains("设备校准系数") && detail.contains("deviceCoeffs"), "记录详情须有设备校准系数小表");
+        // 系数小表同源（展示口径 E 表）：数据源=详情信封 measurement.data.coefficients，不再直读 device_coeffs 列
+        assertTrue(detail.contains("设备校准系数") && detail.contains("measurement?.data?.coefficients"),
+                "记录详情须有设备校准系数小表且读详情信封 measurement.coefficients");
+        assertFalse(detail.contains("deviceCoeffs"), "系数小表不得回退直读 device_coeffs 列");
         assertTrue(detail.contains("校准前斜率") && detail.contains("校准后截距"));
         for (String key : new String[]{"zeroRecordId", "zeroResponsePpb", "zeroResponseMinute", "zeroResponseSource"}) {
             assertTrue(Pattern.compile("(?m)^\\s*" + key + ": '").matcher(detail).find(), "任务参数标签缺: " + key);
@@ -47,6 +50,16 @@ class FrontendSpanZeroGuardTest {
         assertTrue(driftFnEnd > driftFn, "漂移格式化函数体应有闭合");
         assertFalse(detail.substring(driftFn, driftFnEnd).contains("Math.round("),
                 "所减零点漂移的 ppm 换算只许 ÷1000 直出，禁前端舍入");
+    }
+
+    @Test
+    void detailDialog_fetchChain_mergesMeasurementEnvelope() throws Exception {
+        String detail = read("records/components/ExecutionLogDetailDialog.vue");
+        // 详情响应是顶层信封 {code,msg,data:记录,measurement}（QcmRecordController）：取数链若只
+        // Object.assign(data) 而不把顶层 measurement 赋进 row，deviceCoeffRows 读
+        // row.measurement 恒 undefined，系数小表对真实记录恒显占位行——锁住信封进 row 的语句形态
+        assertTrue(Pattern.compile("row\\.value\\.measurement\\s*=\\s*resRow\\.measurement").matcher(detail).find(),
+                "详情取数链须把响应顶层 measurement 信封赋进 row.value（缺失则系数小表恒占位）");
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkSampleRow;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.QcmRecordController;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordMapper;
+import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.impl.QcmRecordServiceImpl;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
@@ -95,8 +96,10 @@ class QcmRecordServiceImplTest {
         double expected = ReportFormatSupport.roundForDisplay(0.34999999d);
         assertEquals(expected, detailValue, 0d, "详情读出按 DISPLAY_DECIMALS 修约");
         // 三处同源：报告机器值（报告 _num 的修约源）与面板 value 与详情返回逐字相等
-        assertEquals(expected, ReportFormatSupport.concMachineValue(0.34999999f, "1").getNum().doubleValue(), 0d,
-                "报告 _num 同一修约");
+        assertEquals(expected, com.ecat.integration.EnvCalibrationComposerIntegration.QcQuantity
+                .of(com.ecat.integration.EnvQualityControlManagerIntegration.util.QcmGasResolver.fromParameter("1"),
+                        0.34999999f, com.ecat.core.State.Unit.AirVolumeUnit.PPB).getValue().doubleValue(), 0d,
+                "报告 _num 同源（装配面量工厂同一修约）");
         assertEquals(expected, panelValueOf(0.34999999d), 0d, "面板 attrs.value 同一修约");
 
         Map<String, Object> result = (Map<String, Object>) parsed(rows.get(0)).get("result");
@@ -143,6 +146,12 @@ class QcmRecordServiceImplTest {
         Field serviceField = QcmRecordController.class.getDeclaredField("qcmRecordService");
         serviceField.setAccessible(true);
         serviceField.set(controller, service);
+        // measurement 信封装配走原值记录轻量路径：本测试只关心已修约记录行，mock 点表空表即可
+        QcmRecordPointMapper pointMapper = mock(QcmRecordPointMapper.class);
+        when(pointMapper.selectByRecordId(7L)).thenReturn(Collections.emptyList());
+        Field pointField = QcmRecordController.class.getDeclaredField("pointMapper");
+        pointField.setAccessible(true);
+        pointField.set(controller, pointMapper);
 
         AjaxResult response = controller.getInfo(7L);
         QcmRecord row = (QcmRecord) response.get(AjaxResult.DATA_TAG);

@@ -104,10 +104,12 @@
               <div v-else class="no-data">无可评估的窗口{{ verificationWindowHintSuffix }}</div>
             </template>
           </template>
-          <!-- 设备校准系数小表（零点/跨度族）：分析仪自身校准系数快照，未发生显示「无」；
-               校准后两列与校准前同值标「（未修改）」（后端对只检查记录已推导 after=before 下发）；
-               值经后端详情读出统一修约，前端不加工位数 -->
-          <template v-if="DEVICE_COEFF_TYPES.includes(qcTypeKey) && deviceCoeffRows.length">
+          <!-- 设备校准系数小表（零点/跨度族）：与报告系数行同源同口径——读详情信封
+               measurement.data.coefficients（SdkCoefficient：通道/校准前/校准后/modified/unreadableReason），
+               值裸显不带单位（展示口径 A 表系数不带单位）、modified=false 校准后两列标「（未修改）」、
+               不可读/缺量统一占位「-」（D 表）；信封缺系数（存量行无 measurement）整表占位横杠
+               -->
+          <template v-if="DEVICE_COEFF_TYPES.includes(qcTypeKey)">
             <h5>设备校准系数</h5>
             <el-table :data="deviceCoeffRows" border stripe size="small" class="result-table">
               <el-table-column label="通道" prop="channel" align="center" min-width="80" />
@@ -118,10 +120,10 @@
                 <template #default="scope">{{ formatCoeffCell(scope.row.interceptBefore) }}</template>
               </el-table-column>
               <el-table-column label="校准后斜率" align="center" min-width="110">
-                <template #default="scope">{{ formatCoeffCell(scope.row.slopeAfter, scope.row.slopeBefore) }}</template>
+                <template #default="scope">{{ formatCoeffCell(scope.row.slopeAfter, scope.row.modified) }}</template>
               </el-table-column>
               <el-table-column label="校准后截距" align="center" min-width="110">
-                <template #default="scope">{{ formatCoeffCell(scope.row.interceptAfter, scope.row.interceptBefore) }}</template>
+                <template #default="scope">{{ formatCoeffCell(scope.row.interceptAfter, scope.row.modified) }}</template>
               </el-table-column>
             </el-table>
           </template>
@@ -521,7 +523,7 @@ const STABILITY_OUTCOME_TEXTS = {
 };
 
 /** 稳定度评估结论块的判稳结果文案（与结果区「稳定结论」措辞不同：此处补充判定语义说明；
- * 闭域外值原样回显让词汇漂移可见，缺失渲染 —） */
+ * 闭域外值原样回显让词汇漂移可见，缺失渲染 -） */
 const STABILITY_SUMMARY_OUTCOME_TEXTS = {
   STABLE: '稳定（稳定即停命中）',
   TIMEOUT: '未稳定（到时取末值）'
@@ -669,20 +671,34 @@ const missingDeviceNotes = computed(() => {
   return md.map((name) => MISSING_DEVICE_NOTES[String(name)] || `缺失设备未识别：${name}`);
 });
 
-/** 设备校准系数行（记录列 device_coeffs JSON 数组，后端详情读出已按统一 3 位修约）：
- * 无快照（存量记录）不渲染小表；解析失败沿 parseExecutionLog 同款只记错误不中断详情弹窗。 */
+/** 信封缺系数的占位行：通道与四个系数格全为 null（渲染「-」）。 */
+const PLACEHOLDER_COEFF_ROW = {
+  channel: null,
+  slopeBefore: null,
+  interceptBefore: null,
+  slopeAfter: null,
+  interceptAfter: null,
+  modified: false,
+  unreadableReason: null
+};
+
+/** 设备校准系数行（与报告系数行同源：详情信封 measurement.data.coefficients，装配层已按指标位数修约）：
+ * 信封缺系数（存量行无 measurement/失败行）落单行占位、格显「-」（D 表空值统一横杠）；
+ * 信封是后端结构化出参，非数组形状按缺系数处理（可选链访问无抛点，不中断详情弹窗）。 */
 const deviceCoeffRows = computed(() => {
-  const raw = row.value?.deviceCoeffs;
-  if (raw == null || !String(raw).trim()) {
-    return [];
+  const coeffs = row.value?.measurement?.data?.coefficients;
+  if (!Array.isArray(coeffs) || coeffs.length === 0) {
+    return [PLACEHOLDER_COEFF_ROW];
   }
-  try {
-    const rows = JSON.parse(String(raw));
-    return Array.isArray(rows) ? rows : [];
-  } catch (error) {
-    console.error('解析设备校准系数失败:', error);
-    return [];
-  }
+  return coeffs.map(c => ({
+    channel: c?.channel ?? '-',
+    slopeBefore: c?.before?.slope ?? null,
+    interceptBefore: c?.before?.intercept ?? null,
+    slopeAfter: c?.after?.slope ?? null,
+    interceptAfter: c?.after?.intercept ?? null,
+    modified: !!c?.modified,
+    unreadableReason: c?.unreadableReason ?? null
+  }));
 });
 
 /** 概要「是否通过」：优先结构化 result.isPass，其次 statusMap，最后行级旧列 */
@@ -697,7 +713,7 @@ const summaryPassText = computed(() => {
   } else if (row.value?.isPass != null) {
     v = row.value.isPass;
   } else {
-    return '—';
+    return '-';
   }
   return formatResultValue(v, 'isPass');
 });
@@ -706,9 +722,9 @@ const summaryPassText = computed(() => {
 const summaryItems = computed(() => {
   const r = row.value || {};
   const items = [
-    { label: '质控类型', text: qcTypeKey.value ? QC_TYPE_TEXTS[qcTypeKey.value] : '—' },
-    { label: '质控参数', text: executionDetailGasSymbol.value || '—' },
-    { label: '触发方式', text: TASK_TYPE_TEXTS[String(r.taskType)] || '—' },
+    { label: '质控类型', text: qcTypeKey.value ? QC_TYPE_TEXTS[qcTypeKey.value] : '-' },
+    { label: '质控参数', text: executionDetailGasSymbol.value || '-' },
+    { label: '触发方式', text: TASK_TYPE_TEXTS[String(r.taskType)] || '-' },
     { label: '是否通过', text: summaryPassText.value }
   ];
   if (r.startTime) {
@@ -761,7 +777,7 @@ const resultItems = computed(() => {
         key: minuteKey,
         label: `${label}（取值分钟）`,
         text: r[minuteKey].length
-          ? r[minuteKey].map(v => (v == null || v === '' ? '—' : String(v))).join('、')
+          ? r[minuteKey].map(v => (v == null || v === '' ? '-' : String(v))).join('、')
           : '空',
         isList: true
       });
@@ -837,11 +853,11 @@ function stabilityGroupView(stability) {
     : [];
   const last = evals.length ? evals[evals.length - 1] : null;
   // 时间=windowMinutes[i] 后端站点时区完整展示串原样不截断；值带 ppb 单位（修约由后端详情读出统一完成，
-  // 前端只去尾零）；存量旧形态记录无 windowMinutes，时间列退回 —
+  // 前端只去尾零）；存量旧形态记录无 windowMinutes，时间列退回 -
   const minutes = last && Array.isArray(last.windowMinutes) ? last.windowMinutes : [];
   const rows = last && Array.isArray(last.windowValues)
     ? last.windowValues.map((v, i) => ({
-      time: minutes[i] != null && minutes[i] !== '' ? String(minutes[i]) : '—',
+      time: minutes[i] != null && minutes[i] !== '' ? String(minutes[i]) : '-',
       value: `${numText(v)} ppb`
     }))
     : [];
@@ -873,7 +889,7 @@ const verificationWindowHintSuffix = computed(() => windowHintSuffixOf('verifica
 function elapsedSecondsText(value) {
   const n = toNumber(value);
   if (n === null) {
-    return '—';
+    return '-';
   }
   const total = Math.floor(n);
   const minutes = Math.floor(total / 60);
@@ -899,12 +915,12 @@ const stabilitySummaryItems = computed(() => {
       : [];
     const p = evals.length ? evals[evals.length - 1].p : null;
     const outcomeText = stability.outcome == null
-      ? '—'
+      ? '-'
       : (STABILITY_SUMMARY_OUTCOME_TEXTS[String(stability.outcome)] || String(stability.outcome));
     items.push(
-      { key: `${prefix}takeMinute`, label: `${prefix}取值时间`, text: minuteRaw != null && minuteRaw !== '' ? String(minuteRaw) : '—' },
+      { key: `${prefix}takeMinute`, label: `${prefix}取值时间`, text: minuteRaw != null && minuteRaw !== '' ? String(minuteRaw) : '-' },
       { key: `${prefix}outcome`, label: `${prefix}是否稳定`, text: outcomeText },
-      { key: `${prefix}p`, label: `${prefix}波动 P`, text: typeof p === 'number' ? numText(p) : '—' },
+      { key: `${prefix}p`, label: `${prefix}波动 P`, text: typeof p === 'number' ? numText(p) : '-' },
       { key: `${prefix}elapsed`, label: `${prefix}评估耗时`, text: elapsedSecondsText(stability.elapsedSeconds) }
     );
   };
@@ -1031,7 +1047,7 @@ function scalarText(value) {
   if (Array.isArray(value)) {
     return value.length
       ? value.map(v => (typeof v === 'number' ? numText(v) : String(v))).join('、')
-      : '—';
+      : '-';
   }
   if (typeof value === 'boolean') {
     return value ? '是' : '否';
@@ -1053,17 +1069,16 @@ function formatStdGasConcPpb(value) {
   return n === 0 ? '0 ppb（零气）' : `${numText(n)} ppb`;
 }
 
-/** 系数单元格（设备校准系数小表）：null/undefined=未发生渲染「无」；校准后两列传 before 参照值，
- * 数值相等（Number 比较，不受修约后字符串形态影响）标「（未修改）」——后端对只检查记录已把
- * null after 推导为 before 下发，同值即视为未修改；校准前两列不传参照（Number(undefined)=NaN
- * 恒不等）天然无标注。修约在后端详情读出，这里只去尾零展示（沿 numText 口径），不加工位数 */
-function formatCoeffCell(value, beforeValue) {
-  if (value === null || value === undefined) {
-    return '无';
+/** 系数单元格（设备校准系数小表，与报告系数行同口径——展示口径 A/D 表）：
+ * 量对象缺量（不可读侧/信封缺系数）渲染「-」；有量裸显不带单位（SdkQuantity.value 已按指标位数
+ * 修约，这里只去尾零）；仅校准后两列传结构位 modified——显式 false 追加「（未修改）」（校准未
+ * 改变系数，与报告行同语义），modified=true 或校准前列（不传参）不加标注，量缺失恒裸横杠。 */
+function formatCoeffCell(quantity, modified) {
+  if (quantity == null || typeof quantity !== 'object' || quantity.value == null) {
+    return '-';
   }
-  const n = toNumber(value);
-  const text = n === null ? String(value) : numText(n);
-  return Number(value) === Number(beforeValue) ? `${text}（未修改）` : text;
+  const text = numText(quantity.value);
+  return modified === false ? `${text}（未修改）` : text;
 }
 
 /** 所减零点漂移（结果区）：存储恒 ppb，CO 仪器以 ppm 计展示（÷1000 直出）；
@@ -1146,7 +1161,7 @@ function qcTypeTextOf(value) {
     return QC_TYPE_TEXTS[s];
   }
   const key = QC_TYPE_CODE_TO_KEY[s];
-  return key ? QC_TYPE_TEXTS[key] : '—';
+  return key ? QC_TYPE_TEXTS[key] : '-';
 }
 
 /** 质控参数显示：数字编码翻化学符号（对齐后端 ParameterEnum），已是符号的直接大写 */
@@ -1161,7 +1176,7 @@ function gasTextOf(value) {
 // 格式化参数值（任务参数区的唯一值出口）
 function formatParamValue(value, key) {
   if (value === null || value === undefined) {
-    return '无';
+    return '-';
   }
   switch (key) {
     case 'qualityControlType':
@@ -1170,7 +1185,7 @@ function formatParamValue(value, key) {
     case 'gas':
       return gasTextOf(value);
     case 'taskType':
-      return TASK_TYPE_TEXTS[String(value)] || '—';
+      return TASK_TYPE_TEXTS[String(value)] || '-';
     case 'concentrationPpb':
     case 'spanConcentrationPpb':
     case 'genGasConc':
@@ -1223,7 +1238,7 @@ function formatParamValue(value, key) {
 // 格式化结果值（执行结果区/兜底区的唯一值出口；type 缺省取当前记录质控类型）
 function formatResultValue(value, key, type = qcTypeKey.value) {
   if (value === null || value === undefined) {
-    return '无';
+    return '-';
   }
   if (Array.isArray(value)) {
     // 指标序列（各点示值/标气/原始·滴定数据）一律 ppb 口径，整行换行展示
@@ -1367,6 +1382,10 @@ async function refreshExecutionPhases() {
     if (resRow && resRow.code === 200 && resRow.data) {
       const d = resRow.data;
       Object.assign(row.value, d);
+      // 详情响应顶层 measurement 信封挂在 {code,msg,data} 之外（QcmRecordController），只并 data
+      // 不会进 row——系数小表 deviceCoeffRows 读 row.measurement 会恒 undefined；无信封行
+      // （存量/失败/运行中）按后端如实 null 落占位行
+      row.value.measurement = resRow.measurement ?? null;
       parsedExecutionLog.value = parseExecutionLog(row.value.executionLog);
       executionDetailGasSymbol.value = resolveExecutionDetailGasSymbol(row.value, parsedExecutionLog.value);
       // 列表行同步由父组件负责（单一数据源）

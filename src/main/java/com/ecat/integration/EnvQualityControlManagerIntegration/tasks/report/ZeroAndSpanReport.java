@@ -154,11 +154,6 @@ public class ZeroAndSpanReport extends QcmReport {
     private String zeroCalibrationResult = "";
     // 校准结果
     private String spanCalibrationResult = "";
-    /**
-     * 是否展示「标定值-响应浓度」：仅当对应质控记录实际执行并完成自动校准相位（timeline 中带 endTimeMillis 的 calibration）时。
-     */
-    private boolean zeroCalibrationValueApplicable;
-    private boolean spanCalibrationValueApplicable;
     // 跨度漂移说明（报告 JSON 的 span_zero_note 键，多行 \n 连接；无说明为空串、键恒在）
     private String spanZeroNote = "";
     // 零点行是否来自真实零点记录（正常配对/先跨后零/存量有零）；人工录入、配对零点已删、只做跨度为 false——合格章只计有结论的一侧

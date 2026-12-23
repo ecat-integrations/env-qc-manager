@@ -183,8 +183,8 @@ class GenMultiCheckReportTest {
 
         @SuppressWarnings("unchecked")
         Map<String, String> calibrationCurve = (Map<String, String>) reportData.get("calibration_curve");
-        assertEquals("2.5", calibrationCurve.get("b"));
-        assertEquals("0.998", calibrationCurve.get("a"));
+        assertEquals("2500", calibrationCurve.get("b"));       // 截距量裸值（A 表系数不带单位）：曲线拟合截距 ppb 3 位修约原值直显（CO 不再做 ÷1000 展示换算，变化表）
+        assertEquals("1", calibrationCurve.get("a"));     // 斜率量裸值（2 位修约，不带单位）
     }
 
     @Test
@@ -354,15 +354,16 @@ class GenMultiCheckReportTest {
         Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
         assertEquals(new BigDecimal("0.999"), curve.get("r_num"));       // 0.99925：余数 25 < 50，舍
         assertEquals(new BigDecimal("-1.234"), curve.get("b_num"));      // -1.2345 平局取偶（前一位 4 为偶，不进位）
-        assertEquals("ppb", curve.get("b_unit"));
+        // 曲线 a/b/r 裸值口径（A 表系数不带单位）：三格均不配单位键，机器值键 _num 不变
         assertEquals(new BigDecimal("1.00"), curve.get("a_num"));        // 斜率 2 位：0.99945→1.00
         assertFalse(curve.containsKey("a_unit"));
+        assertFalse(curve.containsKey("b_unit"));
         assertFalse(curve.containsKey("r_unit"));
-        assertEquals(8, curve.size(), "calibration_curve 键数 = formula,a,b,r + a_num,b_num,b_unit,r_num");
-        // 标气浓度三键（该用例未定格档案成对表列）：展示空、机器值与单位键均随档案缺失为 null
+        assertEquals(7, curve.size(), "calibration_curve 键数 = formula,a,b,r + a_num,b_num,r_num");
+        // 标气浓度三键（该用例未定格档案成对表列）：展示统一占位横杠（D 表）、机器值与单位键均随档案缺失为 null
         @SuppressWarnings("unchecked")
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
-        assertEquals("", info.get("gas_concentration"));
+        assertEquals("-", info.get("gas_concentration"));
         assertNull(info.get("gas_concentration_num"));
         assertNull(info.get("gas_concentration_unit"));
     }
@@ -464,6 +465,7 @@ class GenMultiCheckReportTest {
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(isPass);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("多点校准合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");

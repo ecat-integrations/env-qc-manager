@@ -4,23 +4,20 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
-import java.util.ArrayList;
 
-import java.util.List;
 import java.util.Map;
 import java.time.LocalDate;
 
 /**
  * MultiCheckReport
  * 用于生成 xxx仪器多点校准记录表
- *
  * @author coffee
  */
 @Data
 public class MultiCheckReport extends QcmReport {
-
-    // 报告标题
+    // 标题
     private String reportName = "仪器多点校准记录表";
     // 报告类型
     private String reportType = ReportTypeEnum.MULTI.getCode();
@@ -32,30 +29,19 @@ public class MultiCheckReport extends QcmReport {
     private Map<String, Object> reportData = new HashMap<>();
     // 报表内容，用于数据库存储
     private String reportContent = "";
-    // 校准日期
-    private LocalDate reportDate;
     // 设备名称及编号
     private String instrumentNameAndNo = "";
     // 标气来源及编号
     private String gasSourceAndNo = "";
-    // 标气浓度
+    // 受理定格标气浓度（值+单位齐才显）
     private String gasConcentration = "";
-    // 通入仪器的标气浓度
-    private List<Float> gasConcentrationsInput = new ArrayList<>(6);
-    // 仪器响应值
-    private List<Float> instrumentResponses = new ArrayList<>(6);
-    // 校准曲线
+    // 标气浓度机器值（受理定格档案对，落库原值）
+    private BigDecimal gasConcentrationNum;
+    // 标气浓度单位键（档案原单位）
+    private String gasConcentrationUnit;
+    // 拟合公式展示（固定文案）
     private String formula = "";
-    // 斜率
-    private String a = "";
-    // 截距
-    private String b = "";
-    // 相关系数
-    private String r = "";
     // 校准结果
     private String calibrationResult = "";
-    // 填表人
-    private String filer = "";
-    // 复核人
-    private String reviewer = "";
+
 }

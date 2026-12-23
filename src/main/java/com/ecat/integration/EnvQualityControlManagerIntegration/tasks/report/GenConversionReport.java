@@ -2,11 +2,14 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report;
 
 import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.EcatCore;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.ConversionMeasurement;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQuantity;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStability;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStandardGas;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTimedQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
-import com.ecat.integration.EnvQualityControlManagerIntegration.service.PlanParamValidator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
-import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Getter;
 
@@ -17,30 +20,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendConcUnit;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.concMachineValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloat;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatListCompressingMinutes;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.ensurePercentSuffix;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.firstNonNullMetric;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatEfficiencyPercent;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatFloatListWithConcUnit;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatPpbWithDisplayUnit;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.loggedParams;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.logListValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteListFromLog;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteOffsetListAligned;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.percentMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedDisplaySeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMachineValues;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMinuteSeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.displayText;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineNum;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineUnit;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineUnitPercent;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.phaseTimeoutRemarkLine;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.readingTimeoutRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.stdGasMachineValue;
 
 /**
  * GenConversionReport
  * <p>生成氮氧化物转换效率测试记录表</p>
+ * <p>数据格单一来源（D43/D47）：全部机器值与展示串从装配器（MeasurementAssembler）产出的
+ * {@link ConversionMeasurement} 派生（{@code SdkQuantity.display()} 即报告文本）；序列格按 R3
+ * 哨兵压缩渲染（value==null 位跳过，结构保条不变）。NO₂ 转换器遗留列已删除（D46：composer
+ * 零产该数据路径，报告不再保留空壳列）。</p>
  * @author caohongbo
  * @version 1.0
  */
@@ -50,17 +47,10 @@ public class GenConversionReport extends ReportGenerator {
 
     private final QcmRecord qcRecord;
 
-    /** 四组读数的取值分钟（各组与 datas 逐位对齐，哨兵轮缺位 null）与超时说明行（parseRecordToReport 定格）。 */
-    private List<Instant> origNoMinutes = Collections.emptyList();
-    private List<Instant> origNoxMinutes = Collections.emptyList();
-    private List<Instant> remNoMinutes = Collections.emptyList();
-    private List<Instant> remNoxMinutes = Collections.emptyList();
-    /** 展示 _minute 用的分钟表：与压缩后读数等长逐位对齐（null 读数位连同分钟一起丢弃）；
-     * 超时说明行按源位对齐仍用上面四组原表，两套各事其主不混用。 */
-    private List<Instant> origNoDisplayMinutes = new ArrayList<>();
-    private List<Instant> origNoxDisplayMinutes = new ArrayList<>();
-    private List<Instant> remNoDisplayMinutes = new ArrayList<>();
-    private List<Instant> remNoxDisplayMinutes = new ArrayList<>();
+    /** measurement（parseRecordToReport 装配定格，constructReportContent 消费）。 */
+    private ConversionMeasurement measurement;
+
+    /** 超时说明行（parseRecordToReport 定格）：四组读数各判一次，组名前缀区分同位超时。 */
     private List<String> timeoutRemarkLines = Collections.emptyList();
 
     @Getter
@@ -97,82 +87,86 @@ public class GenConversionReport extends ReportGenerator {
             applyStandardGasSourceAndNo(report, param, record);
             refreshReportGasSourceAndNoCombined(report);
         }
-        DeviceBase device = param != null ? getDeviceInfo(param) : null;
-        if (device != null) {
-            report.setInstrumentName(device.getName() != null ? device.getName() : "");
-            report.setInstrumentNo(device.getSn() != null ? device.getSn() : "");
-            report.setInstrumentNameAndNo(
-                    (device.getName() != null ? device.getName() : "") + (device.getSn() != null ? device.getSn() : ""));
-            report.setReportName(device.getName() + report.getReportName());
-        } else {
-            report.setInstrumentName("");
-            report.setInstrumentNo("");
-            report.setInstrumentNameAndNo("");
-            report.setReportName(report.getReportName());
-        }
+        String[] instrument = resolveInstrumentNameAndNo(record, param);
+        report.setInstrumentName(instrument[0]);
+        report.setInstrumentNo(instrument[1]);
+        report.setInstrumentNameAndNo(instrument[0] + instrument[1]);
+        report.setReportName(instrument[0] + report.getReportName());
 
-        String concUnitCode = ParameterEnum.NO2.getCode();
-        List<String> gasConcentrations = new ArrayList<>(2);
-        String noC = resolveReportStdGasConcentration(record);
-        String no2C = resolveReportStdGasConcentration(record);
-        gasConcentrations.add(noC == null ? "" : appendConcUnit(noC, concUnitCode));
-        gasConcentrations.add(no2C == null ? "" : appendConcUnit(no2C, concUnitCode));
-        report.setGasConcentration(gasConcentrations);
+        // 受理定格钢瓶快照（SDK 头字段同一装配）：NO 与 NO₂ 同一 record 定格，展示同值
+        SdkStandardGas stdGas = standardGasOfFirst(record);
+        SdkQuantity gasConc = stdGas != null ? stdGas.getConcentration() : null;
+        report.setGasConcentration(displayText(gasConc));
+        report.setGasConcentrationNum(machineNum(gasConc));
+        report.setGasConcentrationUnit(gasConc != null ? gasConc.getUnitName() : null);
 
-        String executionLog = record.getExecutionLog();
-        Map<String, Object> executionLogMap = QualityControlExecutionLogHelper.metricsForReport(executionLog);
+        measurement = (ConversionMeasurement) measurementOf(record);
+        applyTimeoutRemarkLines(record);
 
-        report.setOrigNo2Datas(convertToFloatList(firstNonNullMetric(executionLogMap, "origNo2Datas", "remNo2Datas")));
-        report.setOrigNo2Avg(convertToFloat(firstNonNullMetric(executionLogMap, "origNo2Avg", "remNo2Avg")));
-        report.setNo2Efficiency(convertToFloat(firstNonNullMetric(executionLogMap, "no2Efficiency", "efficiency2")));
-
-        // 四组读数与各自分钟同步压缩（中间 null 哨兵位连同其分钟一起丢弃），展示 _minute 不错位
-        report.setRemNoDatas(convertToFloatListCompressingMinutes("remNoMinutes",
-                firstNonNullMetric(executionLogMap, "remNoDatas"), executionLogMap.get("remNoMinutes"), remNoDisplayMinutes));
-        report.setRemNoxDatas(convertToFloatListCompressingMinutes("remNoxMinutes",
-                firstNonNullMetric(executionLogMap, "remNoxDatas"), executionLogMap.get("remNoxMinutes"), remNoxDisplayMinutes));
-        report.setOrigNoDatas(convertToFloatListCompressingMinutes("origNoMinutes",
-                firstNonNullMetric(executionLogMap, "origNoDatas"), executionLogMap.get("origNoMinutes"), origNoDisplayMinutes));
-        report.setOrigNoxDatas(convertToFloatListCompressingMinutes("origNoxMinutes",
-                firstNonNullMetric(executionLogMap, "origNoxDatas"), executionLogMap.get("origNoxMinutes"), origNoxDisplayMinutes));
-        report.setRemNoAvg(convertToFloat(firstNonNullMetric(executionLogMap, "remNoAvg")));
-        report.setRemNoxAvg(convertToFloat(firstNonNullMetric(executionLogMap, "remNoxAvg")));
-        report.setOrigNoAvg(convertToFloat(firstNonNullMetric(executionLogMap, "origNoAvg")));
-        report.setOrigNoxAvg(convertToFloat(firstNonNullMetric(executionLogMap, "origNoxAvg")));
-        // 四组取值分钟与各自读数逐位对齐；超时说明行读数名带页面行名组前缀（原 NO/原 NOx/还原 NO/还原 NOx），
-        // 同位超时的四组行才可区分；等待秒数取本记录 params 留痕的主段有效配置值（转换率无复测段）
-        origNoMinutes = minuteListFromLog("origNoMinutes", executionLogMap.get("origNoMinutes"));
-        origNoxMinutes = minuteListFromLog("origNoxMinutes", executionLogMap.get("origNoxMinutes"));
-        remNoMinutes = minuteListFromLog("remNoMinutes", executionLogMap.get("remNoMinutes"));
-        remNoxMinutes = minuteListFromLog("remNoxMinutes", executionLogMap.get("remNoxMinutes"));
-        int waitSeconds = PlanParamValidator.effectiveStableMaxWaitSeconds(loggedParams(executionLog));
-        List<String> timeoutLines = new ArrayList<>();
-        timeoutLines.addAll(readingTimeoutRemarkLines("[NO]orig",
-                logListValue("origNoStabilities", executionLogMap.get("origNoStabilities")),
-                origNoMinutes, waitSeconds));
-        timeoutLines.addAll(readingTimeoutRemarkLines("[NOx]orig",
-                logListValue("origNoxStabilities", executionLogMap.get("origNoxStabilities")),
-                origNoxMinutes, waitSeconds));
-        timeoutLines.addAll(readingTimeoutRemarkLines("[NO]rem",
-                logListValue("remNoStabilities", executionLogMap.get("remNoStabilities")),
-                remNoMinutes, waitSeconds));
-        timeoutLines.addAll(readingTimeoutRemarkLines("[NOx]rem",
-                logListValue("remNoxStabilities", executionLogMap.get("remNoxStabilities")),
-                remNoxMinutes, waitSeconds));
-        timeoutRemarkLines = timeoutLines;
-
-        Object effObj = firstNonNullMetric(executionLogMap, "efficiency", "conversionEfficiency");
-        /* NO 路径转换效率：与入库 execution_log.result 中主字段一致（编排器写入后原样持久化）。 */
-        report.setNoEfficiency(effObj == null ? "" : String.valueOf(effObj));
-        // 转换效率机器值孪生字段：与展示串赋值同源（同一 execution_log 键），统一 3 位修约
-        ReportValue noEfficiencyMachine = percentMachineValue(effObj);
-        report.setNoEfficiencyNum(noEfficiencyMachine.getNum());
-        report.setNoEfficiencyUnit(noEfficiencyMachine.getUnit());
-
-        boolean pass = QualityControlExecutionLogHelper.readBoolean(executionLogMap, "isPass");
+        boolean pass = Boolean.TRUE.equals(record.getIsPass());
         report.setCalibrationResult(pass ? "合格" : "不合格");
 
         return report;
+    }
+
+    /**
+     * 超时说明行（段级）：结构只承载段末轨迹结局，逐位不可区分 → 每段至多一行，行名=页面段名
+     * （[NO]orig/[NOx]orig/[NO]rem/[NOx]rem），分钟取该段末次取值分钟（measurement 派生）；
+     * 等待秒数取受理定格快照的时长覆盖。
+     */
+    private void applyTimeoutRemarkLines(QcmRecord record) {
+        List<String> lines = new ArrayList<>();
+        lines.addAll(phaseTimeoutRemarkLine(record, "[NO]orig",
+                phaseStability(origPhase()), lastReadingMinute(origNoReadings())));
+        lines.addAll(phaseTimeoutRemarkLine(record, "[NOx]orig",
+                phaseStability(origPhase()), lastReadingMinute(origNoxReadings())));
+        lines.addAll(phaseTimeoutRemarkLine(record, "[NO]rem",
+                phaseStability(remPhase()), lastReadingMinute(remNoReadings())));
+        lines.addAll(phaseTimeoutRemarkLine(record, "[NOx]rem",
+                phaseStability(remPhase()), lastReadingMinute(remNoxReadings())));
+        timeoutRemarkLines = lines;
+    }
+
+    private ConversionMeasurement.Phase origPhase() {
+        return measurement != null ? measurement.getOrig() : null;
+    }
+
+    private ConversionMeasurement.Phase remPhase() {
+        return measurement != null ? measurement.getRem() : null;
+    }
+
+    private SdkStability phaseStability(ConversionMeasurement.Phase phase) {
+        return phase != null ? phase.getStability() : null;
+    }
+
+    /** 段末次取值分钟（末条非哨兵读数的分钟；哨兵整段/无分钟如实 null）。 */
+    private static Instant lastReadingMinute(List<SdkTimedQuantity> readings) {
+        if (readings == null) {
+            return null;
+        }
+        for (int i = readings.size() - 1; i >= 0; i--) {
+            SdkTimedQuantity r = readings.get(i);
+            if (r != null && r.getMinute() != null) {
+                return r.getMinute();
+            }
+        }
+        return null;
+    }
+
+    private List<SdkTimedQuantity> origNoReadings() {
+        return measurement != null && measurement.getOrig() != null ? measurement.getOrig().getNoReadings() : null;
+    }
+
+    private List<SdkTimedQuantity> origNoxReadings() {
+        return measurement != null && measurement.getOrig() != null ? measurement.getOrig().getNoxReadings() : null;
+    }
+
+    private List<SdkTimedQuantity> remNoReadings() {
+        return measurement != null && measurement.getRem() != null ? measurement.getRem().getNoReadings() : null;
+    }
+
+    private List<SdkTimedQuantity> remNoxReadings() {
+        return measurement != null && measurement.getRem() != null ? measurement.getRem().getNoxReadings() : null;
     }
 
     /**
@@ -188,11 +182,11 @@ public class GenConversionReport extends ReportGenerator {
         reportContent.put("report_display_type", report.getReportDisplayType());
         reportContent.put("gas_type", report.getGasType());
 
-        boolean pass = qcRecord != null && QualityControlExecutionLogHelper.readIsPass(qcRecord.getExecutionLog());
+        boolean pass = qcRecord != null && Boolean.TRUE.equals(qcRecord.getIsPass());
         reportContent.put("is_pass", pass);
         reportContent.put("calibration_result", report.getCalibrationResult());
 
-        String concUnitCode = ParameterEnum.NO2.getCode();
+        String gasCode = report.getGasType();
 
         Map<String, Object> instrumentInfo = new HashMap<>();
         instrumentInfo.put("instrument_name_and_no", report.getInstrumentNameAndNo());
@@ -202,60 +196,47 @@ public class GenConversionReport extends ReportGenerator {
         instrumentInfo.put("gas_source_and_no", report.getGasSourceAndNo());
         instrumentInfo.put("gas_source", report.getGasSource());
         instrumentInfo.put("gas_no", report.getGasNo());
-        instrumentInfo.put("qc_stamp", pass ? "pass" : "fail");
-        if (report.getGasConcentration() != null && report.getGasConcentration().size() > 1) {
-            instrumentInfo.put("no_concentration", report.getGasConcentration().get(0));
-            instrumentInfo.put("no2_concentration", report.getGasConcentration().get(1));
-        } else if (report.getGasConcentration() != null && report.getGasConcentration().size() > 0) {
-            instrumentInfo.put("no_concentration", report.getGasConcentration().get(0));
-            instrumentInfo.put("no2_concentration", "");
-        } else {
-            instrumentInfo.put("no_concentration", "");
-            instrumentInfo.put("no2_concentration", "");
-        }
-        // 标气浓度两键机器值：NO 与 NO₂ 现同源同值，走受理定格档案对；档案缺失 _num/_unit 为 null
-        ReportValue stdGasMachine = stdGasMachineValue(concUnitCode, qcRecord);
-        instrumentInfo.put("no_concentration_num", stdGasMachine.getNum());
-        instrumentInfo.put("no_concentration_unit", stdGasMachine.getUnit());
-        instrumentInfo.put("no2_concentration_num", stdGasMachine.getNum());
-        instrumentInfo.put("no2_concentration_unit", stdGasMachine.getUnit());
+        // 标气浓度两键：NO 与 NO₂ 同源同值（受理定格钢瓶快照；档案缺失 _num/_unit 为 null）
+        instrumentInfo.put("no_concentration", report.getGasConcentration());
+        instrumentInfo.put("no2_concentration", report.getGasConcentration());
+        instrumentInfo.put("no_concentration_num", report.getGasConcentrationNum());
+        instrumentInfo.put("no_concentration_unit", report.getGasConcentrationUnit());
+        instrumentInfo.put("no2_concentration_num", report.getGasConcentrationNum());
+        instrumentInfo.put("no2_concentration_unit", report.getGasConcentrationUnit());
         reportContent.put("instrument_info", instrumentInfo);
 
-        reportContent.put("orig_no2_datas", formatFloatListWithConcUnit(report.getOrigNo2Datas(), concUnitCode));
-        putMachineList(reportContent, "orig_no2_datas", readingMachineList(report.getOrigNo2Datas(), concUnitCode));
-        reportContent.put("orig_no2_avg", formatSingleConcForReport(report.getOrigNo2Avg(), concUnitCode));
-        putMachineValue(reportContent, "orig_no2_avg", concMachineValue(report.getOrigNo2Avg(), concUnitCode));
-        reportContent.put("no2_efficiency", formatEfficiencyPercent(report.getNo2Efficiency()));
-        putMachineValue(reportContent, "no2_efficiency", percentMachineValue(report.getNo2Efficiency()));
-
-        reportContent.put("rem_no_datas", formatFloatListWithConcUnit(report.getRemNoDatas(), concUnitCode));
-        putMachineList(reportContent, "rem_no_datas", readingMachineList(report.getRemNoDatas(), concUnitCode));
-        reportContent.put("rem_no_datas_minute",
-                minuteOffsetListAligned(remNoDisplayMinutes, cellCount(report.getRemNoDatas())));
-        reportContent.put("rem_no_avg", formatSingleConcForReport(report.getRemNoAvg(), concUnitCode));
-        putMachineValue(reportContent, "rem_no_avg", concMachineValue(report.getRemNoAvg(), concUnitCode));
-        reportContent.put("rem_nox_datas", formatFloatListWithConcUnit(report.getRemNoxDatas(), concUnitCode));
-        putMachineList(reportContent, "rem_nox_datas", readingMachineList(report.getRemNoxDatas(), concUnitCode));
-        reportContent.put("rem_nox_datas_minute",
-                minuteOffsetListAligned(remNoxDisplayMinutes, cellCount(report.getRemNoxDatas())));
-        reportContent.put("rem_nox_avg", formatSingleConcForReport(report.getRemNoxAvg(), concUnitCode));
-        putMachineValue(reportContent, "rem_nox_avg", concMachineValue(report.getRemNoxAvg(), concUnitCode));
-        reportContent.put("orig_no_datas", formatFloatListWithConcUnit(report.getOrigNoDatas(), concUnitCode));
-        putMachineList(reportContent, "orig_no_datas", readingMachineList(report.getOrigNoDatas(), concUnitCode));
-        // 读数取值分钟键：与展示/_num 列表逐位等长（无补空），无分钟位补 null
+        ConversionMeasurement.Phase orig = measurement != null ? measurement.getOrig() : null;
+        ConversionMeasurement.Phase rem = measurement != null ? measurement.getRem() : null;
+        // 四组读数（R3 哨兵压缩渲染）与各自分钟逐位等长；均值/效率量格 display()+机器值直取
+        reportContent.put("orig_no_datas", compressedDisplaySeries(orig != null ? orig.getNoReadings() : null));
+        putMachineList(reportContent, "orig_no_datas",
+                compressedMachineValues(orig != null ? orig.getNoReadings() : null));
         reportContent.put("orig_no_datas_minute",
-                minuteOffsetListAligned(origNoDisplayMinutes, cellCount(report.getOrigNoDatas())));
-        reportContent.put("orig_no_avg", formatSingleConcForReport(report.getOrigNoAvg(), concUnitCode));
-        putMachineValue(reportContent, "orig_no_avg", concMachineValue(report.getOrigNoAvg(), concUnitCode));
-        reportContent.put("orig_nox_datas", formatFloatListWithConcUnit(report.getOrigNoxDatas(), concUnitCode));
-        putMachineList(reportContent, "orig_nox_datas", readingMachineList(report.getOrigNoxDatas(), concUnitCode));
+                compressedMinuteSeries(orig != null ? orig.getNoReadings() : null));
+        putAverageCell(reportContent, "orig_no_avg", orig != null ? orig.getNoAverage() : null, gasCode);
+        reportContent.put("orig_nox_datas", compressedDisplaySeries(orig != null ? orig.getNoxReadings() : null));
+        putMachineList(reportContent, "orig_nox_datas",
+                compressedMachineValues(orig != null ? orig.getNoxReadings() : null));
         reportContent.put("orig_nox_datas_minute",
-                minuteOffsetListAligned(origNoxDisplayMinutes, cellCount(report.getOrigNoxDatas())));
-        reportContent.put("orig_nox_avg", formatSingleConcForReport(report.getOrigNoxAvg(), concUnitCode));
-        putMachineValue(reportContent, "orig_nox_avg", concMachineValue(report.getOrigNoxAvg(), concUnitCode));
-        reportContent.put("efficiency", ensurePercentSuffix(report.getNoEfficiency()));
-        reportContent.put("efficiency_num", report.getNoEfficiencyNum());
-        reportContent.put("efficiency_unit", report.getNoEfficiencyUnit());
+                compressedMinuteSeries(orig != null ? orig.getNoxReadings() : null));
+        putAverageCell(reportContent, "orig_nox_avg", orig != null ? orig.getNoxAverage() : null, gasCode);
+        reportContent.put("rem_no_datas", compressedDisplaySeries(rem != null ? rem.getNoReadings() : null));
+        putMachineList(reportContent, "rem_no_datas",
+                compressedMachineValues(rem != null ? rem.getNoReadings() : null));
+        reportContent.put("rem_no_datas_minute",
+                compressedMinuteSeries(rem != null ? rem.getNoReadings() : null));
+        putAverageCell(reportContent, "rem_no_avg", rem != null ? rem.getNoAverage() : null, gasCode);
+        reportContent.put("rem_nox_datas", compressedDisplaySeries(rem != null ? rem.getNoxReadings() : null));
+        putMachineList(reportContent, "rem_nox_datas",
+                compressedMachineValues(rem != null ? rem.getNoxReadings() : null));
+        reportContent.put("rem_nox_datas_minute",
+                compressedMinuteSeries(rem != null ? rem.getNoxReadings() : null));
+        putAverageCell(reportContent, "rem_nox_avg", rem != null ? rem.getNoxAverage() : null, gasCode);
+
+        SdkQuantity efficiency = measurement != null ? measurement.getEfficiency() : null;
+        reportContent.put("efficiency", displayText(efficiency));
+        reportContent.put("efficiency_num", machineNum(efficiency));
+        reportContent.put("efficiency_unit", machineUnitPercent(efficiency));
         // 备注（结果评价）只在末尾追加超时取值说明行，既有内容原样保留
         reportContent.put("result_evaluation", appendRemarkLines(report.getReportNote(), timeoutRemarkLines));
         reportContent.put("filer", report.getFiler() != null ? report.getFiler() : "");
@@ -264,27 +245,10 @@ public class GenConversionReport extends ReportGenerator {
         return reportContent;
     }
 
-    /** 列表键长度口径：null 与空列表同义（整表为空 → _minute 为空表，键恒在）。 */
-    private static int cellCount(List<Float> values) {
-        return values != null ? values.size() : 0;
-    }
-
-    private static String formatSingleConcForReport(Float f, String gasTypeCode) {
-        if (f == null) {
-            return "";
-        }
-        return formatPpbWithDisplayUnit(f.doubleValue(), gasTypeCode);
-    }
-
-    /** 读数列表机器值：逐值走 {@code ReportValue.reading}，与展示串同源同修约；null 入参为空列表。 */
-    private static List<ReportValue> readingMachineList(List<Float> values, String gasTypeCode) {
-        List<ReportValue> machine = new ArrayList<>();
-        if (values == null) {
-            return machine;
-        }
-        for (Float v : values) {
-            machine.add(ReportValue.reading(v, gasTypeCode));
-        }
-        return machine;
+    /** 均值量格：展示串+机器值+单位键三元（量缺失空槽位单位按气种规则照常）。 */
+    private void putAverageCell(Map<String, Object> reportContent, String key, SdkQuantity average, String gasCode) {
+        reportContent.put(key, displayText(average));
+        reportContent.put(key + "_num", machineNum(average));
+        reportContent.put(key + "_unit", machineUnit(average, gasCode));
     }
 }

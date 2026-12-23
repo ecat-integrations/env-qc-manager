@@ -1,5 +1,6 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.controller;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,10 +23,13 @@ import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.common.enums.BusinessType;
 import com.ruoyi.common.exception.ServiceException;
 import com.ecat.core.EcatCore;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkMeasurement;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.QcmRecordExportVo;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.RecordStopDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
+import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.MeasurementAssembler;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ExecutionStatusEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
@@ -55,6 +59,9 @@ public class QcmRecordController extends BaseController
 {
     @Autowired
     protected IQcmRecordService qcmRecordService;
+
+    @Autowired
+    private QcmRecordPointMapper pointMapper;
 
     @Autowired
     private EcatCore core;
@@ -135,14 +142,34 @@ public class QcmRecordController extends BaseController
     }
 
     /**
-     * 获取质控记录详细信息
+     * 获取质控记录详细信息。响应在既有 {code,msg,data:记录} 之外新增顶层 measurement 信封
+     * （设计稿 §1.4：{type, data} 信封，api 类零 JSON 注解，由控制器装配）——type 为
+     * measurement 分型类名、data 为该分型的结构化读出；失败/运行中/历史遗留行两键如实 null。
+     * data 内记录字段集不变（前端/远端既有消费零影响）。measurement 用原值记录经
+     * {@link MeasurementAssembler#assembleFromRecord} 轻量装配（detail 读出的 execution_log
+     * 已按展示口径塑形，不能作为量装配源）。
      */
     @PreAuthorize("@ss.hasPermi('quality_control:records:query')")
     @GetMapping(value = "/{id}")
     public AjaxResult getInfo(@PathVariable("id") Long id)
     {
         // 详情弹窗族读出专走 detail 方法：execution_log 浓度指标读出修约（SDK/报告链的原值契约不受影响）
-        return success(qcmRecordService.selectQcmRecordDetailById(id));
+        AjaxResult result = success(qcmRecordService.selectQcmRecordDetailById(id));
+        result.put("measurement", measurementEnvelope(qcmRecordService.selectQcmRecordById(id)));
+        return result;
+    }
+
+    /** measurement 信封装配：与 SDK 同一 {@code assembleFromRecord} 装配路径（组装/词汇换算不在此二写），
+     *  配对零点记录查询面同样传入（跨度行 pairedZeroPass 与 SDK 同源）。 */
+    private Map<String, Object> measurementEnvelope(QcmRecord rawRecord)
+    {
+        SdkMeasurement measurement = MeasurementAssembler.assembleFromRecord(
+                rawRecord, rawRecord == null ? null : pointMapper.selectByRecordId(rawRecord.getId()),
+                qcmRecordService::selectQcmRecordById);
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("type", measurement == null ? null : measurement.getClass().getSimpleName());
+        envelope.put("data", measurement);
+        return envelope;
     }
 
     /**

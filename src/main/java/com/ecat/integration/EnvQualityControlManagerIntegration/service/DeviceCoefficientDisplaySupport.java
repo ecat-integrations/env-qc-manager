@@ -48,10 +48,10 @@ public final class DeviceCoefficientDisplaySupport {
         return (List<Map<String, Object>>) (List<?>) JsonUtils.parseList(deviceCoeffsJson, Map.class);
     }
 
-    /** 只检查任务判定：台账码 8（零点只检查，含多仪器零点只检查行）与 9（跨度只检查）。 */
+    /** 只检查任务判定：族判定唯一面在 {@link QualityControlTypeEnum#isCheckOnlyFamily()}，本类按台账码翻译。 */
     private static boolean isCheckOnly(String typeCode) {
         QualityControlTypeEnum type = QualityControlTypeEnum.fromCode(typeCode);
-        return type == QualityControlTypeEnum.ZERO_CHECK_ONLY || type == QualityControlTypeEnum.SPAN_CHECK_ONLY;
+        return type != null && type.isCheckOnlyFamily();
     }
 
     /** 校准后 null 逐键取校准前值（斜率/截距各判各的）；校准前也缺失则两键维持 null。 */

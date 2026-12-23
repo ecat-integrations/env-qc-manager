@@ -100,7 +100,7 @@ class GenPrecisionReportTest {
                 + "\"precision\":1.25,"
                 + "\"mean\":79.89,"
                 + "\"standardDeviation\":0.998,"
-                + "\"devicesStdGas\":80.0,"
+                + "\"deviceStdGas\":80.0,"
                 + "\"checkRsd20Max\":2.0,"
                 + "\"deviceValues\":[79.5,80.2,79.8],"
                 + "\"isPass\":true,"
@@ -336,9 +336,10 @@ class GenPrecisionReportTest {
         QcmRecord record = createPrecisionCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"precision\":0.8155,"
-                + "\"devicesStdGas\":400.0,"
+                + "\"deviceStdGas\":400.0,"
                 + "\"deviceValues\":[400.4,399.6,400.2,399.8,400.1,399.9],"
-                + "\"isPass\":true"
+                + "\"isPass\":true,"
+                + "\"stabilities\":[{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}]"
                 + "}");
         when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
                 any(Instant.class), any(Instant.class), any(), any(Integer.class)))
@@ -372,7 +373,8 @@ class GenPrecisionReportTest {
         QcmRecord record = createPrecisionCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"deviceValues\":[400.4,399.6,400.2,399.8,400.1,399.9],"
-                + "\"isPass\":true"
+                + "\"isPass\":true,"
+                + "\"stabilities\":[{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}]"
                 + "}");
         record.setGasConcentration(new BigDecimal("400"));
         record.setGasConcentrationUnit("ppb");
@@ -388,12 +390,12 @@ class GenPrecisionReportTest {
         List<BigDecimal> nums = (List<BigDecimal>) c.get("gas_concentrations_input_num");
         List<String> units = (List<String>) c.get("gas_concentrations_input_unit");
         for (int i = 0; i < 6; i++) {
-            assertEquals(new BigDecimal("400.00"), nums.get(i), "格 " + i);           // 档案对 concentration()：SO₂ 口径 2 位，400→400.00
+            assertEquals(new BigDecimal("400"), nums.get(i), "格 " + i);             // 档案量落库原值直取（不再二次修约）
             assertEquals("ppb", units.get(i), "格 " + i);
         }
         assertNull(c.get("relative_standard_deviation_num"));
         assertEquals("%", c.get("relative_standard_deviation_unit"));
-        assertEquals("", c.get("relative_standard_deviation"));
+        assertEquals("-", c.get("relative_standard_deviation"), "量缺失统一占位横杠（展示口径 D 表）");
     }
 
     @Test
@@ -402,7 +404,7 @@ class GenPrecisionReportTest {
         QcmRecord record = createPrecisionCheckRecord("1");
         record.setExecutionLog("{"
                 + "\"precision\":0.8155,"
-                + "\"devicesStdGas\":400.0,"
+                + "\"deviceStdGas\":400.0,"
                 + "\"isPass\":true"
                 + "}");
         when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
@@ -471,12 +473,14 @@ class GenPrecisionReportTest {
                 + "\"precision\":1.25,"  // 相对标准偏差（精密度）
                 + "\"mean\":79.89,"  // 平均值
                 + "\"standardDeviation\":0.998,"  // 标准偏差
-                + "\"devicesStdGas\":80.0,"  // 通入设备的标气浓度
+                + "\"deviceStdGas\":80.0,"  // 通入设备的标气浓度
                 + "\"checkRsd20Max\":2.0,"  // 20%满量程的相对标准偏差最大值
-                + "\"deviceValues\":[79.5,80.2,79.8,80.1,79.7,80.0,79.9]"  // 7次测量值
+                + "\"deviceValues\":[79.5,80.2,79.8,80.1,79.7,80.0,79.9],"  // 7次测量值
+                + "\"stabilities\":[{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}]"
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(true);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("精密度审核合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");
@@ -492,10 +496,11 @@ class GenPrecisionReportTest {
                 + "\"precision\":1.25,"
                 + "\"mean\":39990.0,"
                 + "\"standardDeviation\":40.0,"
-                + "\"devicesStdGas\":40000.0,"
+                + "\"deviceStdGas\":40000.0,"
                 + "\"checkRsd20Max\":2.0,"
                 + "\"deviceValues\":[39950.0,40200.0,39800.0,40100.0,39700.0,40000.0,39900.0],"
-                + "\"isPass\":true"
+                + "\"isPass\":true,"
+                + "\"stabilities\":[{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]},{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}]"
                 + "}";
         record.setExecutionLog(executionLog);
         return record;

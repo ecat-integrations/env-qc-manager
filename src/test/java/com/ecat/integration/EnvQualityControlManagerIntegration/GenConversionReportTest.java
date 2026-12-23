@@ -94,8 +94,8 @@ class GenConversionReportTest {
     @Test
     void fourReadingLists_minuteListsAligned() {
         DateTimeUtils.setZone(ZoneId.of("Asia/Shanghai"));
-        // 四组读数各带分钟列表（与 datas 逐位对齐）；四组第 2 轮（00:15Z = 08:15）全部超时，
-        // 超时行读数名带页面行名的组前缀（[NO]orig/[NOx]orig/[NO]rem/[NOx]rem），备注键 = result_evaluation
+        // 四组读数各带分钟列表（与 datas 逐位对齐）；结构只承载段末轨迹结局 → 超时说明按段渲染，
+        // 四组段末轨迹（第 3 轮位，00:25Z = 08:25）全部 TIMEOUT，段行名 = [NO]orig 等，备注键 = result_evaluation
         String stable = "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}";
         String timedOut = "{\"outcome\":\"TIMEOUT\",\"elapsedSeconds\":1284,\"bucketsSeen\":256,\"evaluations\":[]}";
         QcmRecord record = createConversionCheckRecord();
@@ -111,10 +111,10 @@ class GenConversionReportTest {
                 + "\"origNoxMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
                 + "\"remNoMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
                 + "\"remNoxMinutes\":[\"2026-12-07T00:05:00Z\",\"2026-12-07T00:15:00Z\",\"2026-12-07T00:25:00Z\"],"
-                + "\"origNoStabilities\":[" + stable + "," + timedOut + "," + stable + "],"
-                + "\"origNoxStabilities\":[" + stable + "," + timedOut + "," + stable + "],"
-                + "\"remNoStabilities\":[" + stable + "," + timedOut + "," + stable + "],"
-                + "\"remNoxStabilities\":[" + stable + "," + timedOut + "," + stable + "]"
+                + "\"origNoStabilities\":[" + stable + "," + stable + "," + timedOut + "],"
+                + "\"origNoxStabilities\":[" + stable + "," + stable + "," + timedOut + "],"
+                + "\"remNoStabilities\":[" + stable + "," + stable + "," + timedOut + "],"
+                + "\"remNoxStabilities\":[" + stable + "," + stable + "," + timedOut + "]"
                 + "}");
         GenConversionReport gen = new GenConversionReport(mockEcatCore, record);
         Map<String, Object> c = gen.getReport().getReportData();
@@ -122,14 +122,14 @@ class GenConversionReportTest {
             assertEquals(((List<?>) c.get(k + "_num")).size(), ((List<?>) c.get(k + "_minute")).size(), k);
         }
         assertEquals("2026-12-07T08:05:00+08:00", ((List<?>) c.get("orig_no_datas_minute")).get(0));
-        // 四组同位超时 → 四行说明逐组给出、组名前缀使四行互不相同
+        // 四段段末超时 → 四行说明逐段给出、段名前缀使四行互不相同；段分钟=该段末次取值分钟 08:25
         List<String> lines = Arrays.asList(((String) c.get("result_evaluation")).split("\n", -1));
         assertEquals(Arrays.asList(
-                "[NO]orig 读数 2：等待 1280 秒未达稳定，取 08:15 均值",
-                "[NOx]orig 读数 2：等待 1280 秒未达稳定，取 08:15 均值",
-                "[NO]rem 读数 2：等待 1280 秒未达稳定，取 08:15 均值",
-                "[NOx]rem 读数 2：等待 1280 秒未达稳定，取 08:15 均值"), lines);
-        assertEquals(4, new HashSet<>(lines).size(), "四组同位超时的四行互不相同（组名前缀区分）");
+                "[NO]orig：等待 1280 秒未达稳定，取 08:25 均值",
+                "[NOx]orig：等待 1280 秒未达稳定，取 08:25 均值",
+                "[NO]rem：等待 1280 秒未达稳定，取 08:25 均值",
+                "[NOx]rem：等待 1280 秒未达稳定，取 08:25 均值"), lines);
+        assertEquals(4, new HashSet<>(lines).size(), "四段同超时的四行互不相同（段名前缀区分）");
     }
 
     @Test
@@ -166,9 +166,9 @@ class GenConversionReportTest {
         Map<String, Object> reportData = report.getReportData();
         assertTrue(reportData.containsKey("title"));
         assertTrue(reportData.containsKey("instrument_info"));
-        assertTrue(reportData.containsKey("orig_no2_datas"));
-        assertTrue(reportData.containsKey("orig_no2_avg"));
-        assertTrue(reportData.containsKey("no2_efficiency"));
+        assertFalse(reportData.containsKey("orig_no2_datas"), "NO₂ 转换器遗留列已删（D46，composer 零产该数据路径）");
+        assertFalse(reportData.containsKey("orig_no2_avg"));
+        assertFalse(reportData.containsKey("no2_efficiency"));
         assertTrue(reportData.containsKey("rem_no_datas"));
         assertTrue(reportData.containsKey("rem_nox_datas"));
         assertTrue(reportData.containsKey("orig_no_datas"));
@@ -177,48 +177,21 @@ class GenConversionReportTest {
     }
 
     @Test
-    void testGenConversionReport_VerifyNO2Data() {
-        // 准备测试数据
+    void conversionReport_no2LegacyData_ignoredAndKeysAbsent() {
+        // legacy 存量 log 里残留的 NO₂ 键（remNo2Datas 等）不再进报告：遗留路径整族删除（D46）
         QcmRecord record = createConversionCheckRecord();
         List<QcmRecord> records = Arrays.asList(record);
-        
+
         when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
                 any(Instant.class), any(Instant.class), any(), any(Integer.class)))
                 .thenReturn(records);
 
-        // 模拟NO2设备
-        DeviceBase no2Device = createMockDevice("esa-no2", "NO2分析仪", "SN-NO2-001");
-        lenient().when(mockDeviceRegistry.getDeviceByID("esa-no2")).thenReturn(no2Device);
-        
-        // 模拟校准系统设备（提供 NO 和 NO2 标气浓度）
-        DeviceBase calibDevice = createMockCalibDevice();
-        lenient().when(mockDeviceRegistry.getDeviceByID("sms-calib")).thenReturn(calibDevice);
-
-        // 执行测试
         List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
-
-        // 验证NO2测试数据
-        QcmReport report = reports.get(0);
-        Map<String, Object> reportData = report.getReportData();
-        
-        // 验证NO2读数（第一次、第二次、第三次）— 报表为 ppb 字符串列表
-        @SuppressWarnings("unchecked")
-        List<String> origNo2Datas = (List<String>) reportData.get("orig_no2_datas");
-        assertNotNull(origNo2Datas);
-        assertEquals(3, origNo2Datas.size());
-        assertEquals(398.5f, parseConcCell(origNo2Datas.get(0)), 0.1);
-        assertEquals(399.2f, parseConcCell(origNo2Datas.get(1)), 0.1);
-        assertEquals(398.8f, parseConcCell(origNo2Datas.get(2)), 0.1);
-        
-        // 验证NO2平均值
-        String origNo2AvgStr = (String) reportData.get("orig_no2_avg");
-        assertNotNull(origNo2AvgStr);
-        assertEquals(398.83f, parseConcCell(origNo2AvgStr), 0.1);
-        
-        // 验证NO2转换效率（带 %）
-        String no2EfficiencyStr = (String) reportData.get("no2_efficiency");
-        assertNotNull(no2EfficiencyStr);
-        assertEquals(99.7f, parsePercentCell(no2EfficiencyStr), 0.1);
+        assertEquals(1, reports.size());
+        Map<String, Object> reportData = reports.get(0).getReportData();
+        assertFalse(reportData.containsKey("orig_no2_datas"));
+        assertFalse(reportData.containsKey("orig_no2_avg"));
+        assertFalse(reportData.containsKey("no2_efficiency"));
     }
 
     @Test
@@ -350,10 +323,10 @@ class GenConversionReportTest {
         QcmReport report = reports.get(0);
         Map<String, Object> reportData = report.getReportData();
         
-        // NO转换效率（展示带空格百分号）：99.35 → 百分比 1 位 HALF_EVEN 平局取偶 99.4（前一位 3 为奇，进位）
+        // NO转换效率（展示带空格百分号）：99.35 → 效率 2 位 HALF_EVEN 平局成双 99.35 恰好不变（与 SDK measurement 同源）
         String efficiency = (String) reportData.get("efficiency");
         assertNotNull(efficiency);
-        assertEquals("99.4 %", efficiency);
+        assertEquals("99.35 %", efficiency);
     }
 
     @Test
@@ -425,7 +398,7 @@ class GenConversionReportTest {
     void conversionReport_twentyOneUploadFields_machineKeys() {
         // AC2-05：21 个上报字段的机器键。夹具源值：origNoDatas=[100.1234,100.2,100.3]、
         // origNoAvg=100.20813、efficiency=-50.717754；期望值由源值按气种/指标位数
-        // （NO₂→no 浓度 2 位、百分比 1 位）HALF_EVEN 独立复算
+        // （NO₂→no 浓度 2 位、转换效率 2 位）HALF_EVEN 独立复算
         QcmRecord record = createConversionCheckRecord();
         record.setExecutionLog("{"
                 + "\"origNoDatas\":[100.1234,100.2,100.3],"
@@ -464,22 +437,23 @@ class GenConversionReportTest {
             assertEquals("ppb", c.get(k + "_unit"), k);
         }
         assertEquals(new BigDecimal("100.21"), c.get("orig_no_avg_num"));                        // no 浓度 2 位：100.20813→100.21
-        assertEquals(new BigDecimal("-50.7"), c.get("efficiency_num"));                          // 百分比 1 位：-50.717754→-50.7
+        // 转换效率 2 位（D9 效率位数分档，与 SDK measurement/详情读出三面同源）：-50.717754→-50.72
+        assertEquals(new BigDecimal("-50.72"), c.get("efficiency_num"));
         assertEquals("%", c.get("efficiency_unit"));
-        assertEquals("-50.7 %", c.get("efficiency"));                                            // 百分比 1 位：-50.717754→-50.7
+        assertEquals("-50.72 %", c.get("efficiency"));
         // 标气浓度两键：NO 与 NO₂ 现同源同值，机器值走受理定格档案对、单位键取档案展示单位词
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
         assertEquals("400 ppb", info.get("no_concentration"));
-        assertEquals(new BigDecimal("400.00"), info.get("no_concentration_num"));                // 档案对 concentration()：SO₂ 口径 2 位
+        assertEquals(new BigDecimal("400"), info.get("no_concentration_num"));                  // 受理定格档案量落库原值直取（不再二次修约）
         assertEquals("ppb", info.get("no_concentration_unit"));
-        assertEquals(new BigDecimal("400.00"), info.get("no2_concentration_num"));               // 同上 2 位
+        assertEquals(new BigDecimal("400"), info.get("no2_concentration_num"));                 // 同上：NO 与 NO₂ 同源同值
         assertEquals("ppb", info.get("no2_concentration_unit"));
     }
 
     @Test
-    void conversionReport_no2Path_keysPresentButEmpty() {
-        // NO₂ 路径键值恒空（composer 无此数据），兄弟键照常输出（列表 []/[]、标量 null + 单位）——
-        // 键在值空保证上报面结构稳定，消费方按键取数不因缺数据改形态
+    void conversionReport_no2Path_keysAbsent() {
+        // NO₂ 转换器遗留键整族删除（D46：composer 零产该数据路径，报告不再保留空壳列；
+        // 标气浓度 no2_concentration 属受理定格档案展示，不是转换器路径，保留）
         QcmRecord record = createConversionCheckRecord();
         record.setExecutionLog("{"
                 + "\"origNoDatas\":[100.1234,100.2,100.3],"
@@ -502,13 +476,12 @@ class GenConversionReportTest {
         List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
         assertEquals(1, reports.size());
         Map<String, Object> c = reports.get(0).getReportData();
-        assertEquals(Collections.emptyList(), c.get("orig_no2_datas_num"));
-        assertEquals(Collections.emptyList(), c.get("orig_no2_datas_unit"));
-        assertNull(c.get("orig_no2_avg_num"));
-        assertEquals("ppb", c.get("orig_no2_avg_unit"));
-        assertNull(c.get("no2_efficiency_num"));
-        assertEquals("%", c.get("no2_efficiency_unit"));
+        assertFalse(c.containsKey("orig_no2_datas"));
+        assertFalse(c.containsKey("orig_no2_datas_num"));
+        assertFalse(c.containsKey("orig_no2_avg"));
+        assertFalse(c.containsKey("no2_efficiency"));
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
+        assertTrue(info.containsKey("no2_concentration"), "标气浓度 NO₂ 格属档案展示，保留");
         assertNull(info.get("no_concentration_num"));
         assertNull(info.get("no_concentration_unit"));
     }
@@ -646,6 +619,7 @@ class GenConversionReportTest {
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(true);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("转换效率测试合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");

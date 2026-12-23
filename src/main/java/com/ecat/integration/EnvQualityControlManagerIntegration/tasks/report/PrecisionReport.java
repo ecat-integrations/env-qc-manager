@@ -4,10 +4,9 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
-import java.util.ArrayList;
 
-import java.util.List;
 import java.util.Map;
 import java.time.LocalDate;
 
@@ -31,28 +30,17 @@ public class PrecisionReport extends QcmReport {
     private Map<String, Object> reportData = new HashMap<>();
     // 报表内容，用于数据库存储
     private String reportContent = "";
-    // 审核日期
-    private LocalDate reportDate;
     // 设备名称及编号
     private String instrumentNameAndNo = "";
     // 标气来源及编号
     private String gasSourceAndNo = "";
-    // 标气浓度
+    // 受理定格标气浓度（值+单位齐才显；逐轮标气缺失时的标气格回落面）
     private String gasConcentration = "";
-    // 通入仪器的标气浓度
-    private String gasConcentrationsInput = "";
-    // 仪器响应值
-    private List<Float> instrumentResponses = new ArrayList<>(6);
-    // 相对标准偏差
-    private Float relativeStandardDeviation;
-    // 执行日志中的通入仪器标气浓度
-    private Float devicesStdGasFromMetrics;
+    // 标气浓度机器值（受理定格档案对，落库原值）
+    private BigDecimal gasConcentrationNum;
+    // 标气浓度单位键（档案原单位）
+    private String gasConcentrationUnit;
     // 校准结果
     private String calibrationResult = "";
-    // 备注
-    private String reportNote = "";
-    // 填表人
-    private String filer = "";
-    // 复核人
-    private String reviewer = "";
+
 }

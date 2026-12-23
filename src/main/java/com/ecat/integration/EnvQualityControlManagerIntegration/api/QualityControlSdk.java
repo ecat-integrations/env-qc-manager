@@ -114,4 +114,107 @@ public interface QualityControlSdk {
      *                     （ACTIVE+PAUSED——已终结的一次性计划不属「当前设置」）
      */
     List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter);
+
+    /**
+     * 创建质控计划（计划管理 §1.3）：三段拼装请求（固定段 + schedule + params），经计划参数
+     * 校验器（与 REST 保存同一套规则）落 ACTIVE 并计算下次触发时刻；一次性立刻执行调度
+     * （{@link OnceSchedule#immediate()}）创建即触发一次。
+     *
+     * @param request  计划内容（{@code planId} 必须为 null——编辑走 {@link #updatePlan}；
+     *                 {@code params} 须为 {@code qcType} 对应的参数子类）
+     * @param operator 操作者（来源留痕必填）
+     * @return 创建后的计划设置（schedule/params 与请求同一形态，量字段为按规则修约的规范形态）
+     * @throws IllegalArgumentException 请求带 planId、{@code initialStatus} 为 FINISHED、
+     *                                  operator 缺失、params 子类与 qcType 不匹配、
+     *                                  schedule 字段越界或参数校验失败（消息带逐字段错误）
+     */
+    SdkPlanSetting createPlan(SdkPlanRequest request, SdkOperator operator);
+
+    /**
+     * 编辑质控计划（整行覆盖，限 ACTIVE/PAUSED，编辑后重算下次触发时刻；状态保持不变——
+     * 启停走 {@link #enablePlan}/{@link #pausePlan}）。
+     *
+     * @param request  计划内容（{@code planId} 必填；{@code initialStatus} 必须为 null）
+     * @param operator 操作者（来源留痕必填）
+     * @return 编辑后的计划设置
+     * @throws IllegalArgumentException planId 缺失、计划不存在、已完成（FINISHED）不可编辑、
+     *                                  operator 缺失、params 子类与 qcType 不匹配、
+     *                                  schedule 字段越界或参数校验失败
+     */
+    SdkPlanSetting updatePlan(SdkPlanRequest request, SdkOperator operator);
+
+    /**
+     * 启用计划（PAUSED → ACTIVE）：从当前时刻起算下次触发（不追补）。与页面「启用」同一
+     * REST 状态机（校验/状态机单一事实源在 service，消息逐字一致）。
+     *
+     * @param planId   计划 ID
+     * @param operator 操作者（来源留痕必填）
+     * @return 启用后的计划设置
+     * @throws IllegalArgumentException 计划不存在、已完成（FINISHED）不可变更状态、
+     *                                  已处于 ACTIVE 或 operator 缺失
+     */
+    SdkPlanSetting enablePlan(long planId, SdkOperator operator);
+
+    /**
+     * 暂停计划（ACTIVE → PAUSED）：保留配置不触发，下次触发时刻清空。与页面「暂停」同一
+     * REST 状态机（校验/状态机单一事实源在 service，消息逐字一致）。
+     *
+     * @param planId   计划 ID
+     * @param operator 操作者（来源留痕必填）
+     * @return 暂停后的计划设置
+     * @throws IllegalArgumentException 计划不存在、已完成（FINISHED）不可变更状态、
+     *                                  已处于 PAUSED 或 operator 缺失
+     */
+    SdkPlanSetting pausePlan(long planId, SdkOperator operator);
+
+    /**
+     * 删除质控计划（物理删除；关联执行记录靠触发时快照溯源，不受删除影响）。
+     *
+     * @throws IllegalArgumentException 计划不存在或 operator 缺失
+     */
+    void deletePlan(long planId, SdkOperator operator);
+
+    /**
+     * 单条计划设置（含调度语义、检测参数、有效期与触发时刻的全量只读出参）。
+     *
+     * @throws IllegalArgumentException 计划不存在
+     */
+    SdkPlanSetting getPlan(long planId);
+
+    /**
+     * 按条件查询计划设置目录：全部条件可选且<b>空条件=全部计划</b>（目录语义即全量拉取，
+     * 不分页；{@code filter} 为 null 等价空条件）；调度配置解析失败的个别计划跳过（不整批失败）。
+     * 与 {@link #queryPlans(SdkPlanStatus)} 的差别：本方法不做「默认剔除 FINISHED」，
+     * 空条件返回含 FINISHED 的全部计划。
+     *
+     * <p>刻意不与 {@link #queryPlans(SdkPlanStatus)} 构成重载而取 ByFilter 后缀：既有契约允许
+     * {@code queryPlans(null)}（=默认 ACTIVE+PAUSED），重载会让既有消费方源码级二义。</p>
+     */
+    List<SdkPlanSetting> queryPlansByFilter(SdkPlanFilter filter);
+
+    /**
+     * 立即执行一条计划（等价页面「立即执行」MANUAL 链路，与调度触发共用装配）：
+     * 毫秒级受理/拒绝回执，执行异步、终态经 {@link #queryExecution(String)} 轮询。
+     *
+     * <p>忙即拒绝：执行器被占用回执 {@link SdkReason#BUSY_CONFLICT}（批次已写 FAILED 终态留痕）。
+     * 当前执行链无排队能力，不提供排队参数——将来引入排队以新增重载的纯增量方式提供，不改造本签名。</p>
+     *
+     * @param planId   计划 ID
+     * @param operator 操作者（来源留痕必填）
+     * @return 受理回执（batchId/recordIds/triggerRequestId）或拒绝（reason 闭域见 {@link SdkReason}）
+     * @throws IllegalArgumentException 计划不存在、已完成（FINISHED）不可执行或 operator 缺失
+     */
+    SdkTriggerReply runPlan(long planId, SdkOperator operator);
+
+    /**
+     * 按分型分页查询执行结果（结果结构化读出 §1.3）：measurement 类型由 {@code builder(Class)}
+     * 指定，返回强类型页切片；排序 {@code start_time desc, id desc}；index 0 基、无总数
+     * （短页即末页）。条件构造期强校验（越界子过滤/无条件/页缺省在 build 时抛
+     * {@link IllegalArgumentException}），页大小上限与 {@link #queryResults(ResultFilter)} 同一常数。
+     *
+     * <p>刻意不与 {@link #queryResults(ResultFilter)} 构成重载而取 ByFilter 后缀：消费方测试的
+     * Mockito {@code any()} 裸匹配在重载下二义，By 维度命名（沿 queryResultsByEndTime 惯例）
+     * 让两查询面互不构成重载。</p>
+     */
+    <M extends SdkMeasurement> List<SdkExecutionResult<M>> queryResultsByFilter(SdkResultQuery<M> query);
 }

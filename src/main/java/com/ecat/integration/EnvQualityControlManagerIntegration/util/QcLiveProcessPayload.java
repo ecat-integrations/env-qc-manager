@@ -2,8 +2,11 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.util;
 
 import com.ecat.core.EcatCore;
 import com.ecat.core.State.Unit.AirVolumeUnit;
+import com.ecat.core.State.UnitInfo;
 import com.ecat.core.State.Unit.UnitInfoFactory;
 import com.ecat.integration.EnvAirDeviceManagerIntegration.EnvAirDeviceManagerIntegration;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcGas;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcQuantity;
 import com.ecat.integration.EnvAirDeviceManagerIntegration.api.AdmParamKind;
 import com.ecat.integration.EnvAirDeviceManagerIntegration.api.AirDeviceDataSdk;
 import com.ecat.integration.EnvAirDeviceManagerIntegration.api.SdkParamKey;
@@ -95,10 +98,11 @@ public final class QcLiveProcessPayload {
         }
         String entryId = LogicDeviceBindingIds.analyzerEntryIdForParameterName(parameterName);
 
-        // CO→PPM、其余→PPB：full key 是 SDK targetUnitFullKey 契约入参，短名是响应展示词（两者成对存在）
-        boolean coParameter = "CO".equalsIgnoreCase(parameterName.trim());
-        AirVolumeUnit targetUnit = coParameter ? AirVolumeUnit.PPM : AirVolumeUnit.PPB;
-        String curveUnitText = coParameter ? "ppm" : "ppb";
+        // 曲线目标单位/位数按气种规则直取 composer 统一配置源（CO→PPM 3 位、其余→PPB 2 位），
+        // 本地不留 co 三元。full key 是 SDK targetUnitFullKey 契约入参，短名是响应展示词（两者成对存在）
+        QcGas gas = QcmGasResolver.fromParameter(parameterName);
+        UnitInfo targetUnit = ReportFormatSupport.rules().concentrationUnit(gas);
+        String curveUnitText = targetUnit.getName();
         String targetUnitFullKey = targetUnit.getFullUnitString();
 
         // name/sn 取完成时冻结列（执行中未冻结=null，前端回退 uniqueId 本地映射）——不做物理设备反查
@@ -108,7 +112,7 @@ public final class QcLiveProcessPayload {
         // 回放态前端直调 ADM 历史接口（字符串原样，3 位口径）：浓度列的展示位数与舍入模式由统一配置源
         // 经本载荷带出，前端只在展示边界按此修约——位数真相源不下放。只依赖气种，故在 ADM 缺席/
         // 目录为空等早退路径之前落键：那些路径下回放态仍可达，缺键即前端契约破裂
-        out.put("concentrationDecimals", ReportFormatSupport.rules().concentrationDecimals(composerGasKey));
+        out.put("concentrationDecimals", ReportFormatSupport.rules().concentrationDecimals(gas));
         out.put("roundingMode", ReportFormatSupport.rules().roundingMode().name());
 
         AirDeviceDataSdk sdk = null;
@@ -123,7 +127,7 @@ public final class QcLiveProcessPayload {
             out.put("seriesWindow", null);
             out.put("attrs", new ArrayList<Map<String, Object>>());
             out.put("attrsReason", "ADM 数据 SDK 不可用，无法读取参数目录与实时快照");
-            putMarkLine(out, record, targetUnit, curveUnitText);
+            putMarkLine(out, record, gas, curveUnitText);
             return out;
         }
 
@@ -139,7 +143,7 @@ public final class QcLiveProcessPayload {
             out.put("seriesWindow", null);
             out.put("attrs", new ArrayList<Map<String, Object>>());
             out.put("attrsReason", "ADM 参数目录中无该分析仪（" + entryId + "）的参数（STORAGE 配置行未 provision）");
-            putMarkLine(out, record, targetUnit, curveUnitText);
+            putMarkLine(out, record, gas, curveUnitText);
             return out;
         }
 
@@ -151,7 +155,7 @@ public final class QcLiveProcessPayload {
         }
         out.put("attrs", snapshotAttrs(sdk, catalog, composerGasKey, gasCode, targetUnitFullKey));
         out.put("attrsReason", null);
-        putMarkLine(out, record, targetUnit, curveUnitText);
+        putMarkLine(out, record, gas, curveUnitText);
         return out;
     }
 
@@ -337,10 +341,10 @@ public final class QcLiveProcessPayload {
      * 零点类（含零点只检查）=0（通零气）；跨度类（含跨度只检查）/人工核查=标气浓度（优先完成时冻结的 standardValue，
      * 运行中未冻结时回落 execution_log params.concentrationPpb、再回落受理快照
      * record_snapshot.concentrationPpb（受理时冻结，计划删除不失效），均无则不画并说明）；
-     * 多点/精密度/准确度/转换率是序列判定无单一目标，不画。值统一换算到曲线单位（CO 为 ppm）。
+     * 多点/精密度/准确度/转换率是序列判定无单一目标，不画。值统一经量工厂换算到曲线单位（CO 为 ppm）。
      */
     private static void putMarkLine(Map<String, Object> out, QcmRecord record,
-                                    AirVolumeUnit targetUnit, String targetUnitText) {
+                                    QcGas gas, String targetUnitText) {
         String qcTypeCode = record.getQualityControlType();
         QualityControlTypeEnum qcType = qcTypeCode != null ? QualityControlTypeEnum.fromCode(qcTypeCode) : null;
         if (qcType == null) {
@@ -373,8 +377,7 @@ public final class QcLiveProcessPayload {
             out.put("markLineNote", "跨度类质控未取到标气浓度（standardValue、任务参数与受理快照均无），不画目标线");
             return;
         }
-        double valueInCurveUnit = AirVolumeUnit.PPB.equals(targetUnit)
-                ? ppb : ppb / 1000.0; // CO 曲线单位 ppm：ppb→ppm
+        double valueInCurveUnit = QcQuantity.of(gas, ppb, AirVolumeUnit.PPB).getValue().doubleValue();
         Map<String, Object> markLine = new LinkedHashMap<>();
         markLine.put("value", valueInCurveUnit);
         markLine.put("unit", targetUnitText);

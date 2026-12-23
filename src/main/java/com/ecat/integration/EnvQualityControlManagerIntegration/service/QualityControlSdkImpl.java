@@ -1,28 +1,51 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.AccuracyParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.AuditSpanParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.ConversionParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.DailySchedule;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.IntervalSchedule;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.MultiPointParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.MonthlySchedule;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.MultiZeroParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.OnceSchedule;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.PrecisionParams;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.QualityControlSdk;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.ResultFilter;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkBatchState;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkCalibrationPolicy;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDeviceCoefficient;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDurationKey;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkExecutionStatus;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkFailureDetail;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkFailureReason;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkInstrument;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkMeasurement;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkOperator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkOperatorSource;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanFilter;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanSetting;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanStatus;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQcParams;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQcType;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkReason;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkRecordDetail;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkResultQuery;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkRunningExecution;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkSameDayPriority;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkSchedule;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkScheduleType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStopReply;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStopRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTriggerReply;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTriggerRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTriggerSource;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SpanParams;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.WeeklySchedule;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.ZeroParams;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
@@ -33,30 +56,45 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecord
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPhaseMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
-import com.ecat.integration.EnvQualityControlManagerIntegration.schedule.ScheduleSpec;
-import com.ecat.integration.EnvQualityControlManagerIntegration.schedule.ScheduleType;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcGas;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcMetric;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcNumericRules;
+import com.ecat.integration.EnvCalibrationComposerIntegration.QcQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.schedule.ScheduleSpecs;
+import com.ecat.integration.EnvQualityControlManagerIntegration.schedule.ScheduleType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.BatchResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.QcExecutionRequest;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.StopOutcome;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ExecutionStatusEnum;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QcmGasResolver;
+import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.JsonUtils;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
+import com.ecat.core.State.Unit.AirVolumeUnit;
+import com.ecat.core.State.Unit.LiterFlowUnit;
+import com.ecat.core.State.Unit.RatioUnit;
+import com.ecat.core.State.UnitInfo;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.DayOfWeek;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 对外 SDK 实现（需求 03 / Phase 3 / §4.0 数据面）：api 包类型的内部装配器。
@@ -340,13 +378,13 @@ public class QualityControlSdkImpl implements QualityControlSdk {
 
     @Override
     public SdkRecordDetail getRecordDetail(long recordId) {
-        // 兼容视图（E2E 仍消费）：内部委托强类型读路径组装，不再解析 execution_log JSON
+        // 兼容视图（E2E 仍消费）：内部委托强类型读路径组装；三个判定标量取记录列原值
+        // （judgement 各字段已标 @Deprecated 指向 measurement，兼容视图不走废弃面）
         QcmRecord record = recordService.selectQcmRecordById(recordId);
         if (record == null) {
             throw new IllegalArgumentException("记录不存在: id=" + recordId);
         }
-        SdkExecutionResult result = assemble(record);
-        SdkExecutionResult.Judgement j = result.getJudgement();
+        SdkExecutionResult result = assemble(record, null);
         return SdkRecordDetail.builder()
                 .recordId(result.getRecordId())
                 .batchId(result.getBatchId())
@@ -360,9 +398,9 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .executionStatus(result.getExecutionStatus())
                 .executionStatusName(result.getExecutionStatusName())
                 .failureReason(result.getFailureReason())
-                .monitoringData(j != null ? j.getDeviceValue() : null)
-                .standardValue(j != null ? j.getStdValue() : null)
-                .calculatedValue(j != null ? j.getResultValue() : null)
+                .monitoringData(record.getMonitoringData())
+                .standardValue(record.getStandardValue())
+                .calculatedValue(record.getCalculatedValue())
                 .resultEvaluation(result.getResultEvaluation())
                 .phaseTimelines(result.getPhaseTimelines())
                 .recordSnapshot(parseSnapshot(record.getRecordSnapshot()))
@@ -389,7 +427,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         List<SdkExecutionResult> out = new ArrayList<>();
         if (rows != null) {
             for (QcmRecord row : rows) {
-                out.add(assemble(row));
+                out.add(assemble(row, null));
             }
         }
         return out;
@@ -418,7 +456,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         List<SdkExecutionResult> out = new ArrayList<>();
         if (rows != null) {
             for (QcmRecord row : rows) {
-                out.add(assemble(row));
+                out.add(assemble(row, null));
             }
         }
         return out;
@@ -432,13 +470,64 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         }
     }
 
+    /**
+     * 分型分页查询（设计稿 §1.3，页大小必填且上限沿既有查询同一 500 行常数）：条件与形态校验已在 {@link SdkResultQuery#build()} 强制，
+     * 此处只补页大小上限（上限常数唯一在实现侧，api 包不可见）；返回页切片（无总数，
+     * 短页即末页），排序/翻页语义由 SQL 块 selectByFilterPaged 承载。
+     */
+    @Override
+    public <M extends SdkMeasurement> List<SdkExecutionResult<M>> queryResultsByFilter(SdkResultQuery<M> query) {
+        if (query == null) {
+            throw new IllegalArgumentException("query 不能为空");
+        }
+        if (query.getPageSize() > QUERY_RESULT_LIMIT) {
+            throw new IllegalArgumentException("queryResults 页大小不得超过上限 " + QUERY_RESULT_LIMIT);
+        }
+        Integer statusCode = query.getExecutionStatus() == null
+                ? null : Integer.valueOf(ExecutionStatusEnum.valueOf(query.getExecutionStatus().name()).getCode().intValue());
+        // 行类型集在 SQL 边界收口：用户 qcType 子过滤优先（单元素），否则按分型全集——
+        // 混型行不进页，measurement 分型形态在 SQL 层就成立（装配侧 IAE 只兜数据漂移）
+        List<String> qcTypeCodes = new ArrayList<>();
+        if (query.getQcType() != null) {
+            qcTypeCodes.add(qcTypeCode(query.getQcType()));
+        } else {
+            for (SdkQcType kindType : query.kindTypes()) {
+                qcTypeCodes.add(qcTypeCode(kindType));
+            }
+        }
+        List<QcmRecord> rows = recordMapper.selectByFilterPaged(
+                query.getBegin(), query.getEnd(),
+                qcTypeCodes,
+                query.getInstrument() == null ? null : instrumentCode(query.getInstrument()),
+                query.getBatchId(), query.getTriggerRequestId(), query.getPlanId(), statusCode,
+                query.getPageSize(), query.getPageIndex() * query.getPageSize());
+        List<SdkExecutionResult<M>> out = new ArrayList<>(rows == null ? 0 : rows.size());
+        if (rows != null) {
+            for (QcmRecord row : rows) {
+                out.add(typedResult(row, query.measurementType()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 泛型分页装配：measurement 按行质控类型构造，与查询分型不符即 IAE（类型与记录不一致的
+     * 查询取回的成员读出必然是错的形态，构造期后仍须逐行把关——分型只圈定 qcType 子集，
+     * 行列实际值由这里对照）。
+     */
+    @SuppressWarnings("unchecked")
+    private <M extends SdkMeasurement> SdkExecutionResult<M> typedResult(QcmRecord row,
+            Class<? extends SdkMeasurement> expectedType) {
+        return (SdkExecutionResult<M>) assemble(row, expectedType);
+    }
+
     @Override
     public SdkExecutionResult getExecutionResult(long recordId) {
         QcmRecord record = recordService.selectQcmRecordById(recordId);
         if (record == null) {
             throw new IllegalArgumentException("记录不存在: id=" + recordId);
         }
-        return assemble(record);
+        return assemble(record, null);
     }
 
     @Override
@@ -466,44 +555,690 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         return out;
     }
 
+    // ===== 计划管理（设计稿 §1.3）：校验单一事实源在 service 保存链（PlanParamValidator），
+    // SDK 只做词汇换算与 create/update 的 planId 形态把关；失败语义=IAE 通道（不返回 null）。 =====
+
+    @Override
+    public SdkPlanSetting createPlan(SdkPlanRequest request, SdkOperator operator) {
+        String caller = requireOperator(operator);
+        PlanSaveDto dto = toPlanSaveDto(request, false);
+        QcmPlan saved = planService.save(dto, caller);
+        applyInitialStatus(saved, request.getInitialStatus(), caller);
+        return requireSetting(planService.selectById(saved.getId()), "创建");
+    }
+
+    @Override
+    public SdkPlanSetting updatePlan(SdkPlanRequest request, SdkOperator operator) {
+        PlanSaveDto dto = toPlanSaveDto(request, true);
+        QcmPlan saved = planService.save(dto, requireOperator(operator));
+        return requireSetting(saved, "编辑");
+    }
+
+    @Override
+    public SdkPlanSetting enablePlan(long planId, SdkOperator operator) {
+        // 状态机单一事实源在 service（FINISHED 拒/同状态拒/PAUSED 启用重算 next 全在 changeStatus），消息与 REST 逐字一致
+        planService.changeStatus(planId, SdkPlanStatus.ACTIVE.name(), requireOperator(operator));
+        return requireSetting(planService.selectById(planId), "启用");
+    }
+
+    @Override
+    public SdkPlanSetting pausePlan(long planId, SdkOperator operator) {
+        planService.changeStatus(planId, SdkPlanStatus.PAUSED.name(), requireOperator(operator));
+        return requireSetting(planService.selectById(planId), "暂停");
+    }
+
+    /** 创建后初始 PAUSED：经 changeStatus 落（与页面暂停同一状态机：nextFireTime 清空、留痕）。 */
+    private void applyInitialStatus(QcmPlan saved, SdkPlanStatus initialStatus, String caller) {
+        if (initialStatus == SdkPlanStatus.PAUSED) {
+            planService.changeStatus(saved.getId(), SdkPlanStatus.PAUSED.name(), caller);
+        }
+    }
+
+    @Override
+    public void deletePlan(long planId, SdkOperator operator) {
+        planService.delete(planId, requireOperator(operator));
+    }
+
+    @Override
+    public SdkPlanSetting getPlan(long planId) {
+        return requireSetting(planService.selectById(planId), "查询");
+    }
+
+    @Override
+    public List<SdkPlanSetting> queryPlansByFilter(SdkPlanFilter filter) {
+        QcmPlan query = new QcmPlan();
+        if (filter != null) {
+            // 词汇换算成存储形态再下查：qcType→snake_case name、instrument→仪器名
+            // （qcm_plan.instruments JSON 存 ParameterEnum 名，与 qcm_record.parameter 的
+            // 数字码不同词汇，不能复用 instrumentCode）
+            query.setId(filter.getPlanId());
+            query.setQcType(filter.getQcType() == null ? null : qcTypeName(filter.getQcType()));
+            query.setInstrument(filter.getInstrument() == null ? null : instrumentName(filter.getInstrument()));
+            query.setEnabled(filter.getEnabled());
+        }
+        List<QcmPlan> plans = planService.selectList(query);
+        List<SdkPlanSetting> out = new ArrayList<>();
+        if (plans == null) {
+            return out;
+        }
+        for (QcmPlan plan : plans) {
+            SdkPlanSetting setting = toPlanSetting(plan);
+            if (setting != null) {
+                out.add(setting);
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public SdkTriggerReply runPlan(long planId, SdkOperator operator) {
+        // 忙即拒绝（与页面立即执行同语义）；当前执行链无排队能力，不提供排队参数——
+        // 恒被拒绝的排队参数是契约里不存在的实体，将来真排队以新增重载的纯增量方式提供
+        String caller = requireOperator(operator);
+        // 计划不存在 / FINISHED 不可执行：沿 REST run/{id} 同一拒绝出口，走 IAE 通道（设计 §1.3 表）
+        BatchResult result = planService.runNow(planId, caller);
+        switch (result.getStatus()) {
+            case ACCEPTED:
+                return SdkTriggerReply.builder()
+                        .accepted(true)
+                        .batchId(result.getBatchId())
+                        .recordIds(result.getRecordIds())
+                        .triggerRequestId(result.getTriggerRequestId())
+                        .reason(SdkReason.ACCEPTED)
+                        .message("计划已受理立即执行，结果经 queryExecution 轮询获取")
+                        .build();
+            case REJECTED_BUSY_CONFLICT:
+                return rejectedBatchReply(SdkReason.BUSY_CONFLICT, result, "执行器被占用");
+            case REJECTED_EXECUTOR_TYPE_NOT_READY:
+                return rejectedBatchReply(SdkReason.EXECUTOR_TYPE_NOT_READY, result, "执行器类型未接线");
+            case REJECTED_PRE_TRIGGER:
+            default:
+                // REJECTED_PRE_TRIGGER 仅由 persistRejectedBatch 产生，runNow 链路不可达；
+                // 出现即内部状态被破坏，如实硬抛不编造回执
+                throw new IllegalStateException("runPlan 收到不可达的触发结果状态: " + result.getStatus());
+        }
+    }
+
+    /** 留痕拒绝回执（runPlan 与 trigger 同构：批次行已写 FAILED 终态，回执带三句柄可查拒绝详情）。 */
+    private static SdkTriggerReply rejectedBatchReply(SdkReason reason, BatchResult result, String summary) {
+        return SdkTriggerReply.builder()
+                .accepted(false)
+                .batchId(result.getBatchId())
+                .recordIds(result.getRecordIds())
+                .triggerRequestId(result.getTriggerRequestId())
+                .reason(reason)
+                .message(summary + "，本批次 " + result.getRecordIds().size()
+                        + " 条记录已写 FAILED 终态留痕（" + reason.name() + "）")
+                .build();
+    }
+
+    /** 计划管理操作者把关：留痕必填（FR-05-10），缺失即 IAE（计划管理失败语义=异常通道）。 */
+    private static String requireOperator(SdkOperator operator) {
+        if (operator == null || operator.getName() == null || operator.getName().trim().isEmpty()) {
+            throw new IllegalArgumentException("operator 及其 name 不能为空");
+        }
+        return displayOperator(operator);
+    }
+
+    /** 保存/查询结果 → 设置出参；调度配置坏行走 toPlanSetting 的 null，此处显式报错不返回 null。 */
+    private SdkPlanSetting requireSetting(QcmPlan plan, String action) {
+        if (plan == null) {
+            throw new IllegalArgumentException("计划" + action + "结果缺失");
+        }
+        SdkPlanSetting setting = toPlanSetting(plan);
+        if (setting == null) {
+            throw new IllegalArgumentException("计划调度配置无法解析: planId=" + plan.getId());
+        }
+        return setting;
+    }
+
     /**
-     * QcmPlan → SdkPlanSetting：scheduleConfig 经 {@link ScheduleSpecs} 解析出调度语义，
-     * instruments 解析 JSON 数组。调度配置非法的计划返回 null（调用方跳过，不整批失败）。
+     * SdkPlanRequest（三段拼装）→ 校验器/服务入参 PlanSaveDto（扁平表单形态，词汇换算：
+     * api 枚举→存储词汇、Instant→ISO 串、量→内部单位数）。create/update 形态把关与
+     * {@code qcType} ↔ {@code params} 子类匹配、schedule 锚点拒绝在此（SDK 入口形态把关）；
+     * 参数合法性交给 {@code IQcmPlanService#save} 内的校验器（单一事实源，不双跑）。
+     */
+    private static PlanSaveDto toPlanSaveDto(SdkPlanRequest request, boolean edit) {
+        if (request == null) {
+            throw new IllegalArgumentException("计划请求不能为空");
+        }
+        if (!edit && request.getPlanId() != null) {
+            throw new IllegalArgumentException("createPlan 不接受 planId（编辑请用 updatePlan）: " + request.getPlanId());
+        }
+        if (edit && request.getPlanId() == null) {
+            throw new IllegalArgumentException("updatePlan 必须提供 planId");
+        }
+        if (request.getQcType() == null) {
+            throw new IllegalArgumentException("质控类型不能为空");
+        }
+        if (!edit) {
+            if (request.getInitialStatus() == SdkPlanStatus.FINISHED) {
+                throw new IllegalArgumentException("initialStatus 不能为 FINISHED（计划初始即终结无意义）");
+            }
+            // 立刻执行与初始暂停互斥：立刻模式创建即触发一次（service 保存链），
+            // 「建完即停」与之组合会先触发后暂停——两个语义不能同时成立，入口拦截且不触 service
+            if (request.getInitialStatus() == SdkPlanStatus.PAUSED
+                    && request.getSchedule() instanceof OnceSchedule
+                    && ((OnceSchedule) request.getSchedule()).isImmediate()) {
+                throw new IllegalArgumentException("立刻执行与初始暂停互斥（一次性立刻模式创建即触发，无法建完即停）");
+            }
+        } else if (request.getInitialStatus() != null) {
+            throw new IllegalArgumentException("updatePlan 不接受 initialStatus（编辑不改状态，启停走 enablePlan/pausePlan）");
+        }
+        PlanSaveDto dto = new PlanSaveDto();
+        dto.setId(request.getPlanId());
+        dto.setPlanName(request.getPlanName());
+        dto.setQcType(qcTypeName(request.getQcType()));
+        dto.setInstruments(instrumentNames(request.getInstruments()));
+        fillSchedule(dto, request.getSchedule());
+        fillParams(dto, request);
+        dto.setDurationOverrides(durationOverrides(request.getDurationOverrides()));
+        dto.setPlanStartTime(instantToApiString(request.getPlanStartTime()));
+        dto.setPlanEndTime(instantToApiString(request.getPlanEndTime()));
+        return dto;
+    }
+
+    /** 调度段 → 扁平调度字段（schedule 子类 ↔ scheduleType 一一对应，锚点不收）。 */
+    private static void fillSchedule(PlanSaveDto dto, SdkSchedule schedule) {
+        if (schedule == null) {
+            throw new IllegalArgumentException("schedule 不能为空");
+        }
+        dto.setScheduleType(schedule.type().name());
+        if (schedule instanceof DailySchedule) {
+            fillWallTime(dto, ((DailySchedule) schedule).getTime());
+        } else if (schedule instanceof WeeklySchedule) {
+            WeeklySchedule weekly = (WeeklySchedule) schedule;
+            fillWallTime(dto, weekly.getTime());
+            List<Integer> weekdays = new ArrayList<>();
+            for (DayOfWeek day : weekly.getWeekdays()) {
+                weekdays.add(day.getValue());
+            }
+            dto.setWeekdays(weekdays);
+            dto.setIntervalWeeks(weekly.getIntervalWeeks());
+        } else if (schedule instanceof MonthlySchedule) {
+            MonthlySchedule monthly = (MonthlySchedule) schedule;
+            fillWallTime(dto, monthly.getTime());
+            dto.setMonthDays(new ArrayList<>(monthly.getMonthDays()));
+        } else if (schedule instanceof OnceSchedule) {
+            OnceSchedule once = (OnceSchedule) schedule;
+            // 校验器对 hour/minute 全类型必查（0-23/0-59）；ONCE 无调度时刻，落 0 点占位
+            // （调度语义只看 onceMode/onceAt，占位值不进任何计算与摘要）
+            dto.setHour(0);
+            dto.setMinute(0);
+            dto.setOnceMode(once.isImmediate() ? "IMMEDIATE" : "SCHEDULED");
+            dto.setOnceAt(instantToApiString(once.getAt()));
+        } else if (schedule instanceof IntervalSchedule) {
+            IntervalSchedule interval = (IntervalSchedule) schedule;
+            if (interval.getAnchorDate() != null) {
+                throw new IllegalArgumentException("IntervalSchedule 请求不携带锚点日"
+                        + "（锚点由服务端从 planStartTime 墙钟日派生，须提供有效期起）");
+            }
+            fillWallTime(dto, interval.getTime());
+            dto.setIntervalDays(interval.getIntervalDays());
+        } else {
+            throw new IllegalArgumentException("未知的调度形态: " + schedule.getClass().getName());
+        }
+    }
+
+    private static void fillWallTime(PlanSaveDto dto, LocalTime time) {
+        dto.setHour(time.getHour());
+        dto.setMinute(time.getMinute());
+    }
+
+    /** 参数段 → 扁平检测参数字段：先做 qcType ↔ 子类形态把关，再按子类铺字段。 */
+    private static void fillParams(PlanSaveDto dto, SdkPlanRequest request) {
+        SdkQcParams params = request.getParams();
+        if (params == null) {
+            throw new IllegalArgumentException("params 不能为空");
+        }
+        PlanKind kind = PlanKind.of(request.getQcType());
+        if (!kind.type.isInstance(params)) {
+            throw new IllegalArgumentException("质控类型 " + request.getQcType() + " 的参数形态必须是 "
+                    + kind.type.getSimpleName() + "，实际 " + params.getClass().getSimpleName());
+        }
+        dto.setFlowRateLpm(flowRateLpm(params.getFlowRate()));
+        dto.setSameDayPriority(params.getSameDayPriority() == null ? null : params.getSameDayPriority().name());
+        QcGas gas = concentrationGas(request);
+        if (params instanceof SpanParams) {
+            SpanParams span = (SpanParams) params;
+            dto.setConcentrationPpb(concentrationPpb(span.getConcentration(), gas, true));
+            dto.setZeroResponseManualPpb(span.getManualZeroDrift() == null
+                    ? null : concentrationPpb(span.getManualZeroDrift(), gas, false));
+            dto.setCalibrationPolicy(enumName(span.getCalibrationPolicy()));
+        } else if (params instanceof AuditSpanParams) {
+            dto.setConcentrationPpb(concentrationPpb(((AuditSpanParams) params).getConcentration(), gas, true));
+        } else if (params instanceof ZeroParams) {
+            dto.setCalibrationPolicy(enumName(((ZeroParams) params).getCalibrationPolicy()));
+        } else if (params instanceof MultiZeroParams) {
+            dto.setCalibrationPolicy(enumName(((MultiZeroParams) params).getCalibrationPolicy()));
+        } else if (params instanceof MultiPointParams) {
+            dto.setPointPercents(percentFractions(((MultiPointParams) params).getPointPercents()));
+        } else if (params instanceof AccuracyParams) {
+            dto.setPointPercents(percentFractions(((AccuracyParams) params).getPointPercents()));
+        }
+        // PrecisionParams / ConversionParams：类型专属参数全在 durationOverrides，无字段铺设
+    }
+
+    /** 浓度族的气种解析（恰一台仪器；由其定原生浓度单位口径）。仅跨度族/人工核查需要。 */
+    private static QcGas concentrationGas(SdkPlanRequest request) {
+        SdkQcType qcType = request.getQcType();
+        if (qcType != SdkQcType.SPAN_CHECK && qcType != SdkQcType.SPAN_CHECK_ONLY
+                && qcType != SdkQcType.AUDIT_SPAN_CHECK) {
+            return null;
+        }
+        List<SdkInstrument> instruments = request.getInstruments();
+        if (instruments == null || instruments.isEmpty() || instruments.get(0) == null) {
+            throw new IllegalArgumentException("跨度/人工核查计划必须先指定 1 台受检仪器（浓度单位按其气种定型）");
+        }
+        return QcmGasResolver.fromParameter(instrumentName(instruments.get(0)));
+    }
+
+    /** SdkQuantity 流量 → 内部 L/min 裸数（单位串须为单位体系 L/min full string）。 */
+    private static BigDecimal flowRateLpm(SdkQuantity flowRate) {
+        if (flowRate == null) {
+            return null;
+        }
+        requireValue(flowRate, "标气流量");
+        String expected = LiterFlowUnit.L_PER_MINUTE.getFullUnitString();
+        if (!expected.equals(flowRate.getUnit())) {
+            throw new IllegalArgumentException("标气流量单位须为 " + expected + ": " + flowRate.getUnit());
+        }
+        return flowRate.getValue();
+    }
+
+    /**
+     * 原生单位浓度量 → 内部 ppb 落库值：单位串须等于该气种原生单位（CO→ppm、其余→ppb，
+     * 与回读/报告同一真相源 composer 规则表），ppb 即原值、ppm 经单位体系比例精确换算
+     * （浓度列内部恒 ppb，界面/SDK 的 ppm 呈现是出参口径）。换算只在此一处，修约面在量工厂。
+     */
+    private static BigDecimal concentrationPpb(SdkQuantity quantity, QcGas gas, boolean required) {
+        if (quantity == null) {
+            if (required) {
+                throw new IllegalArgumentException("标气浓度必填（params.concentration，>0）");
+            }
+            return null;
+        }
+        requireValue(quantity, "标气浓度");
+        UnitInfo nativeUnit = QcNumericRules.rules().concentrationUnit(gas);
+        String expected = nativeUnit.getFullUnitString();
+        if (!expected.equals(quantity.getUnit())) {
+            throw new IllegalArgumentException("标气浓度单位须为该气种原生单位 " + expected
+                    + "（CO→ppm、其余→ppb）: " + quantity.getUnit());
+        }
+        if (nativeUnit == AirVolumeUnit.PPB) {
+            return quantity.getValue();
+        }
+        return quantity.getValue()
+                .multiply(BigDecimal.valueOf(nativeUnit.getRatio()))
+                .divide(BigDecimal.valueOf(AirVolumeUnit.PPB.getRatio()));
+    }
+
+    /** 百分比量序列 → 保存域 0~1 小数分数序列（校验器口径；升序/项数校验在保存校验器）。 */
+    private static List<Float> percentFractions(List<SdkQuantity> pointPercents) {
+        if (pointPercents == null) {
+            return null;
+        }
+        String expected = RatioUnit.PERCENT.getFullUnitString();
+        List<Float> out = new ArrayList<>(pointPercents.size());
+        for (SdkQuantity percent : pointPercents) {
+            requireValue(percent, "量程百分比项");
+            if (!expected.equals(percent.getUnit())) {
+                throw new IllegalArgumentException("量程百分比单位须为 " + expected + ": " + percent.getUnit());
+            }
+            out.add(percent.getValue().divide(BigDecimal.valueOf(100)).floatValue());
+        }
+        return out;
+    }
+
+    private static void requireValue(SdkQuantity quantity, String label) {
+        if (quantity.getValue() == null) {
+            throw new IllegalArgumentException(label + "值不能为空（计划参数非读数槽位，无哨兵语义）");
+        }
+    }
+
+    private static String enumName(SdkCalibrationPolicy policy) {
+        return policy == null ? null : policy.name();
+    }
+
+    /** Instant → 校验器 parseApiInstant 可解析的 ISO-8601 串（null=未提供）。 */
+    private static String instantToApiString(Instant instant) {
+        return instant == null ? null : instant.toString();
+    }
+
+    /**
+     * QcmPlan → SdkPlanSetting：三段结构化对象（schedule_config 反解出与请求同一形态的
+     * schedule、计划列+参数 JSON 反解出 params）+ 5.2.0 既有扁平字段（A 方案保留，值与
+     * 结构化对象同源派生，一致性由锁测试保证）。调度配置非法的计划返回 null（调用方跳过，
+     * 不整批失败）；检测参数坏列（词汇外值/非法 JSON）如实 IAE 不吞（与 duration_overrides
+     * 坏行同一纪律）。
      */
     private SdkPlanSetting toPlanSetting(QcmPlan plan) {
-        ScheduleSpec spec;
+        SdkSchedule schedule;
         SdkScheduleType scheduleType;
+        int hour;
+        int minute;
+        Set<Integer> weekdays;
+        Set<Integer> monthDays;
+        Instant onceAt;
+        Integer intervalDays;
+        Instant anchorDate;
         try {
-            spec = ScheduleSpecs.fromConfig(plan.getScheduleType(), plan.getScheduleConfig(),
-                    plan.getPlanStartTime(), plan.getPlanEndTime());
-            scheduleType = SdkScheduleType.valueOf(spec.getType().name());
+            // 同一 JSON 只有一套解析器：类型与严格读取器出自 ScheduleSpecs（调度器与 SDK 读回共用）
+            ScheduleSpecs.ParsedConfig parsed =
+                    ScheduleSpecs.parseConfig(plan.getScheduleType(), plan.getScheduleConfig());
+            JsonNode config = parsed.getConfig();
+            ScheduleType internalType = parsed.getType();
+            // 扁平字段与结构化对象同一次解析派生（同一信息两形态，一致由锁测试钉住）
+            scheduleType = SdkScheduleType.valueOf(internalType.name());
+            schedule = scheduleOf(parsed);
+            hour = parsed.intField("hour", 0);
+            minute = parsed.intField("minute", 0);
+            weekdays = parsed.intSet("weekdays");
+            monthDays = parsed.intSet("monthDays");
+            onceAt = parsed.instantField("onceAt");
+            intervalDays = internalType == ScheduleType.INTERVAL
+                    ? Integer.valueOf(parsed.intField("intervalDays", 0)) : null;
+            anchorDate = internalType == ScheduleType.INTERVAL ? parsed.instantField("anchorDate") : null;
         } catch (Exception e) {
             log.warn("计划 {} 调度配置解析失败，queryPlans 跳过该计划：{}", plan.getId(), e.getMessage());
             return null;
         }
+        SdkQcType qcType = qcTypeOfName(plan.getQcType());
         SdkPlanStatus status = SdkPlanStatus.valueOf(plan.getStatus());
         return SdkPlanSetting.builder()
                 .planId(plan.getId() == null ? 0L : plan.getId())
                 .planName(plan.getPlanName())
-                .qcType(qcTypeOfName(plan.getQcType()))
+                .qcType(qcType)
                 .instruments(instrumentsOfNameJson(plan.getInstruments()))
-                .scheduleType(scheduleType)
-                .hour(spec.getHour())
-                .minute(spec.getMinute())
-                .weekdays(spec.getWeekdays())
-                .monthDays(spec.getMonthDays())
-                .onceAt(spec.getOnceAt())
-                // INTERVAL 两参数沿用「未涉及的调度字段为 null」惯例；spec 的 intervalDays 是
-                // int 原始值（非 INTERVAL 时为 0），此处按类型裁剪不给消费方残留 0
-                .intervalDays(spec.getType() == ScheduleType.INTERVAL ? Integer.valueOf(spec.getIntervalDays()) : null)
-                .anchorDate(spec.getType() == ScheduleType.INTERVAL ? spec.getAnchorDate() : null)
+                .planStartTime(plan.getPlanStartTime())
+                .planEndTime(plan.getPlanEndTime())
+                // 检测参数/有效期/触发时刻/审计：计划行只读出参（设计稿 §1.3 补字段清单），
+                // jsonb 列解析见下方 *_OfJson 辅助（坏行显式报错不吞）
+                .durationOverrides(durationOverridesOfJson(plan.getDurationOverrides(), plan.getId()))
+                .schedule(schedule)
+                .params(paramsOf(plan.getId(), qcType, plan))
                 .status(status)
+                .nextFireTime(plan.getNextFireTime())
+                .lastFireTime(plan.getLastFireTime())
+                .createBy(plan.getCreatedBy())
+                .updateBy(plan.getUpdatedBy())
+                .createTime(plan.getCreateTime())
+                .updateTime(plan.getUpdateTime())
+                // 5.2.0 既有扁平面（@Deprecated）：同一次解析与同一批列值填出，不另立真相
+                .scheduleType(scheduleType)
+                .hour(hour)
+                .minute(minute)
+                .weekdays(weekdays)
+                .monthDays(monthDays)
+                .onceAt(onceAt)
+                .intervalDays(intervalDays)
+                .anchorDate(anchorDate)
                 .enabled(status == SdkPlanStatus.ACTIVE)
+                .calibrationPolicy(plan.getCalibrationPolicy())
+                .sameDayPriority(plan.getSameDayPriority())
+                .concentrationPpb(plan.getConcentrationPpb())
+                .flowRateLpm(plan.getFlowRateLpm())
+                .pointPercents(pointPercentsOfJson(plan.getPointPercents(), plan.getId()))
+                .zeroResponseManualPpb(plan.getZeroResponseManualPpb())
                 .build();
     }
 
-    /** 五层组装（§4.0）：事件/结论层取 qcm_record 列，过程/工况层取三子表，判定层取列+point 子表。 */
-    private SdkExecutionResult assemble(QcmRecord record) {
+    /**
+     * 解析产物 → 与请求同一形态的调度对象。解析纪律沿 {@code ScheduleSpecs} 同一解析器：
+     * 坏 JSON/未知类型/越界值即抛（调用方按坏行跳过）；intervalWeeks 缺键归一为 1
+     * 是全链路唯一解析兼容点（统一调度模型前的存量 WEEKLY 行无此键=每 1 周）。
+     * INTERVAL/隔周必填锚点（{@code ScheduleSpec} 必填集合）在调度对象工厂之外在此补拦——
+     * 锚点是服务端派生值，坏行可见不静默。
+     */
+    private static SdkSchedule scheduleOf(ScheduleSpecs.ParsedConfig parsed) {
+        JsonNode config = parsed.getConfig();
+        LocalTime time = LocalTime.of(parsed.intField("hour", 0), parsed.intField("minute", 0));
+        switch (parsed.getType()) {
+            case DAILY:
+                return DailySchedule.of(time);
+            case WEEKLY:
+                int intervalWeeks = parsed.intField("intervalWeeks", 1);
+                if (intervalWeeks > 1 && parsed.instantField("anchorDate") == null) {
+                    throw new IllegalArgumentException("WEEKLY 隔周数大于 1 缺锚点（坏行）: " + config);
+                }
+                return WeeklySchedule.of(time, weekdaySet(parsed), intervalWeeks);
+            case MONTHLY:
+                return MonthlySchedule.of(time, parsed.intSet("monthDays"));
+            case ONCE:
+                return onceScheduleOf(parsed);
+            case INTERVAL:
+                Instant anchorDate = parsed.instantField("anchorDate");
+                if (anchorDate == null) {
+                    throw new IllegalArgumentException("INTERVAL 缺锚点日（坏行，保存链恒写入）: " + config);
+                }
+                return IntervalSchedule.of(parsed.intField("intervalDays", 0), time, anchorDate);
+            default:
+                throw new IllegalArgumentException("unknown schedule_type: " + parsed.getType());
+        }
+    }
+
+    /**
+     * ONCE 读回：onceMode 显式键不忽略——两键矛盾（SCHEDULED 缺 onceAt、IMMEDIATE 带
+     * onceAt）或模式词外均为坏行即抛，不静默改判模式；缺键（存量/外部行）按 onceAt 有无推断。
+     */
+    private static SdkSchedule onceScheduleOf(ScheduleSpecs.ParsedConfig parsed) {
+        String onceMode = parsed.onceMode();
+        Instant onceAt = parsed.instantField("onceAt");
+        if (onceMode != null && !"IMMEDIATE".equals(onceMode) && !"SCHEDULED".equals(onceMode)) {
+            throw new IllegalArgumentException("ONCE onceMode 词汇外值（坏行）: " + onceMode);
+        }
+        if ("IMMEDIATE".equals(onceMode) && onceAt != null) {
+            throw new IllegalArgumentException("ONCE onceMode=IMMEDIATE 却带 onceAt（坏行）: " + parsed.getConfig());
+        }
+        if (onceAt != null) {
+            return OnceSchedule.at(onceAt);
+        }
+        if ("SCHEDULED".equals(onceMode)) {
+            throw new IllegalArgumentException("ONCE onceMode=SCHEDULED 缺 onceAt（坏行）: " + parsed.getConfig());
+        }
+        return OnceSchedule.immediate();
+    }
+
+    private static Set<DayOfWeek> weekdaySet(ScheduleSpecs.ParsedConfig parsed) {
+        Set<Integer> days = parsed.intSet("weekdays");
+        if (days == null) {
+            return null;
+        }
+        Set<DayOfWeek> out = new HashSet<>(days.size());
+        for (Integer day : days) {
+            out.add(DayOfWeek.of(day));
+        }
+        return out;
+    }
+
+    /**
+     * 计划列 + 参数 JSON → 与请求同一形态的参数对象（分型按 PlanKind）：
+     * 浓度/零点漂移经量工厂按气种规则换算修约（CO→ppm 3 位、其余→ppb 2 位，与 measurement
+     * 同源）；流量无既有位数规则源，按落库原值标度如实呈现；百分比序列 0~1 小数×100 成百分比量
+     * （参数回显不经指标修约）。词汇外列值 IAE 带 planId——坏行可见不吞。
+     */
+    private static SdkQcParams paramsOf(Long planId, SdkQcType qcType, QcmPlan plan) {
+        PlanKind kind = PlanKind.of(qcType);
+        SdkQuantity flowRate = flowQuantity(plan.getFlowRateLpm());
+        SdkSameDayPriority sameDayPriority = vocabularyOf(SdkSameDayPriority.class,
+                plan.getSameDayPriority(), "同日优先级", planId);
+        SdkCalibrationPolicy calibrationPolicy = vocabularyOf(SdkCalibrationPolicy.class,
+                plan.getCalibrationPolicy(), "校准策略", planId);
+        switch (kind) {
+            case SPAN:
+                QcGas spanGas = concentrationGas(planId, plan);
+                return SpanParams.builder()
+                        .concentration(concQuantity(spanGas, plan.getConcentrationPpb()))
+                        .manualZeroDrift(zeroDriftQuantity(spanGas, plan.getZeroResponseManualPpb()))
+                        .calibrationPolicy(calibrationPolicy)
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case AUDIT_SPAN:
+                return AuditSpanParams.builder()
+                        .concentration(concQuantity(concentrationGas(planId, plan), plan.getConcentrationPpb()))
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case ZERO:
+                return ZeroParams.builder()
+                        .calibrationPolicy(calibrationPolicy)
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case MULTI_ZERO:
+                return MultiZeroParams.builder()
+                        .calibrationPolicy(calibrationPolicy)
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case MULTI_POINT:
+                return MultiPointParams.builder()
+                        .pointPercents(percentQuantities(plan.getPointPercents(), planId))
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case ACCURACY:
+                return AccuracyParams.builder()
+                        .pointPercents(percentQuantities(plan.getPointPercents(), planId))
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case PRECISION:
+                return PrecisionParams.builder()
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            case CONVERSION:
+                return ConversionParams.builder()
+                        .flowRate(flowRate)
+                        .sameDayPriority(sameDayPriority)
+                        .build();
+            default:
+                throw new IllegalArgumentException("计划参数分型未覆盖: " + kind);
+        }
+    }
+
+    /** 浓度族（跨度/人工核查）读回的气种解析：恰一台受检仪器；缺仪器/未知仪器=坏列，IAE 带 planId。 */
+    private static QcGas concentrationGas(Long planId, QcmPlan plan) {
+        List<SdkInstrument> instruments = instrumentsOfNameJson(plan.getInstruments());
+        if (instruments.isEmpty()) {
+            throw new IllegalArgumentException("跨度/人工核查计划缺少受检仪器，无法确定浓度单位口径: planId=" + planId);
+        }
+        return QcmGasResolver.fromParameter(instrumentName(instruments.get(0)));
+    }
+
+    /** 词汇列 → api 枚举（null=列缺省语义如实透出；词汇外值 IAE 带 planId）。 */
+    private static <E extends Enum<E>> E vocabularyOf(Class<E> type, String stored, String label, Long planId) {
+        if (stored == null || stored.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Enum.valueOf(type, stored);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("计划 " + label + "词汇外值: " + stored + "（planId=" + planId + "）", e);
+        }
+    }
+
+    /** 标气流量列 → L/min 量（无既有位数规则源：按落库原值标度如实呈现，不伪造修约位数）。 */
+    private static SdkQuantity flowQuantity(BigDecimal lpm) {
+        if (lpm == null) {
+            return null;
+        }
+        return SdkQuantity.builder()
+                .value(lpm)
+                .unit(LiterFlowUnit.L_PER_MINUTE.getFullUnitString())
+                .unitName(LiterFlowUnit.L_PER_MINUTE.getName())
+                .decimals(Math.max(0, lpm.stripTrailingZeros().scale()))
+                .build();
+    }
+
+    /** 标气浓度列（内部 ppb）→ 原生单位浓度量：经量工厂按气种换算修约（与 measurement 同源）。 */
+    private static SdkQuantity concQuantity(QcGas gas, BigDecimal concentrationPpb) {
+        return concentrationPpb == null ? null
+                : MeasurementAssembler.concFrom(gas, concentrationPpb.doubleValue(), AirVolumeUnit.PPB);
+    }
+
+    /** 设备零点漂移列（内部 ppb）→ 零点漂移量（气种相关指标位数，与 measurement 零点漂移同源）。 */
+    private static SdkQuantity zeroDriftQuantity(QcGas gas, BigDecimal zeroResponseManualPpb) {
+        return zeroResponseManualPpb == null ? null
+                : MeasurementAssembler.toSdkQuantity(QcQuantity.of(QcMetric.ZERO_DRIFT, gas,
+                        zeroResponseManualPpb.doubleValue(), AirVolumeUnit.PPB));
+    }
+
+    /** point_percents JSON（0~1 小数）→ 百分比量序列（×100 成 %，参数回显不经指标修约）。 */
+    private static List<SdkQuantity> percentQuantities(String json, Long planId) {
+        List<BigDecimal> fractions = pointPercentsOfJson(json, planId);
+        if (fractions == null) {
+            return null;
+        }
+        List<SdkQuantity> out = new ArrayList<>(fractions.size());
+        for (BigDecimal fraction : fractions) {
+            out.add(MeasurementAssembler.percentQuantity(fraction));
+        }
+        return out;
+    }
+
+    /** point_percents JSON 数组串 → 量程百分比序列；NULL/空白 → null（默认序列语义）。坏行 IAE 带 planId。 */
+    private static List<BigDecimal> pointPercentsOfJson(String json, Long planId) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            JsonNode node = MAPPER.readTree(json);
+            if (!node.isArray()) {
+                throw new IllegalArgumentException("point_percents 非 JSON 数组: " + json);
+            }
+            List<BigDecimal> out = new ArrayList<>(node.size());
+            for (JsonNode item : node) {
+                out.add(item.decimalValue());
+            }
+            return out;
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("计划 point_percents 非法 JSON: planId=" + planId + ", value=" + json, e);
+        }
+    }
+
+    /**
+     * duration_overrides JSON 串 → api 时长覆盖读面；NULL/空白 → null（全默认语义）。
+     * 键经 {@link SdkDurationKey#fromKey} 反查（未知名/非数值即坏行，IAE 带 planId——
+     * 坏行可见不吞，与 device_coeffs 解析同纪律）；废弃键是合法枚举常量，存量如实透出。
+     */
+    private Map<SdkDurationKey, Number> durationOverridesOfJson(String json, Long planId) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        Map<String, Object> raw;
+        try {
+            raw = JsonUtils.parseMap(json, String.class, Object.class);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("计划 duration_overrides 非法 JSON: planId=" + planId + ", value=" + json, e);
+        }
+        Map<SdkDurationKey, Number> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : raw.entrySet()) {
+            SdkDurationKey key = SdkDurationKey.fromKey(entry.getKey()).orElse(null);
+            if (key == null) {
+                throw new IllegalArgumentException("计划 duration_overrides 含未知时长键: planId=" + planId
+                        + ", key=" + entry.getKey());
+            }
+            if (!(entry.getValue() instanceof Number)) {
+                throw new IllegalArgumentException("计划 duration_overrides 键值不是数值: planId=" + planId
+                        + ", key=" + entry.getKey() + ", value=" + entry.getValue());
+            }
+            out.put(key, (Number) entry.getValue());
+        }
+        return out;
+    }
+
+    /**
+     * 五层组装（§4.0）：事件/结论层取 qcm_record 列，过程/工况层取三子表，判定层取列+point 子表；
+     * measurement 按行质控类型经 {@link MeasurementAssembler} 装配（仅成功终态行）。
+     *
+     * @param expectedType 查询分型（null=裸读入口不校验）；行形态与分型不符 IAE
+     */
+    private SdkExecutionResult assemble(QcmRecord record, Class<? extends SdkMeasurement> expectedType) {
         ExecutionStatusEnum status = statusOf(record.getExecutionStatus());
 
         List<SdkRecordDetail.PhaseTimeline> phases = new ArrayList<>();
@@ -545,6 +1280,8 @@ public class QualityControlSdkImpl implements QualityControlSdk {
             }
         }
 
+        List<SdkDeviceCoefficient> deviceCoefficients =
+                MeasurementAssembler.parseDeviceCoefficients(record.getDeviceCoeffs(), record.getId());
         SdkExecutionResult.Judgement judgement = SdkExecutionResult.Judgement.builder()
                 .resultValue(record.getCalculatedValue())
                 .stdValue(record.getStandardValue())
@@ -557,7 +1294,7 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .slope(record.getSlope())
                 .intercept(record.getIntercept())
                 .correlation(record.getCorrelation())
-                .deviceCoefficients(parseDeviceCoefficients(record.getDeviceCoeffs(), record.getId()))
+                .deviceCoefficients(deviceCoefficients)
                 .zeroResponsePpb(record.getZeroResponsePpb())
                 .driftFormula(record.getDriftFormula())
                 .zeroRecordId(record.getZeroRecordId())
@@ -580,13 +1317,18 @@ public class QualityControlSdkImpl implements QualityControlSdk {
                 .executionStatus(status.getCode().intValue())
                 .executionStatusName(executionStatus(status))
                 .failureReason(failureReasonOf(record.getFailureReason()))
+                .failureDetail(MeasurementAssembler.failureDetailOf(record))
                 .phaseTimelines(phases)
                 .judgement(judgement)
+                .measurement(measurementOf(record, pointRows, expectedType))
                 .keyParameters(keyParams)
                 .samplingStartTime(record.getSamplingStartTime())
                 .samplingEndTime(record.getSamplingEndTime())
                 .instrumentName(record.getInstrumentName())
                 .instrumentNo(record.getInstrumentNo())
+                // 工况结构化量（标气钢瓶快照/满量程）经装配唯一入口出量；旧扁平字段取列原值不变（原值冻结）
+                .standardGas(MeasurementAssembler.standardGasOf(record))
+                .fullScaleQuantity(MeasurementAssembler.fullScaleQuantityOf(record))
                 .gasSource(record.getGasSource())
                 .gasNo(record.getGasNo())
                 .gasConcentration(record.getGasConcentration())
@@ -598,37 +1340,20 @@ public class QualityControlSdkImpl implements QualityControlSdk {
     }
 
     /**
-     * device_coeffs jsonb 数组串 → 设备校准系数 api 读面。NULL/空白 → null（无快照的存量记录
-     * 如实为 null，不给空列表冒充「有」）；畸形 JSON/元素形态不符抛 IllegalStateException 带
-     * recordId——系数错用比缺用更危险，坏行可见不吞（出口词汇翻译同纪律）。
+     * measurement 装配（薄委托 {@link MeasurementAssembler#assembleFromRecord} 同源入口，
+     * REST 详情与 SDK 共用同一装配路径，读路径含 execution_log 解析、§3 预算单行 ≤2ms）；
+     * 此处只补分型校验——行形态与查询分型不符 IAE（禁错形态成员读出）。
      */
-    private List<SdkDeviceCoefficient> parseDeviceCoefficients(String deviceCoeffsJson, Long recordId) {
-        if (deviceCoeffsJson == null || deviceCoeffsJson.trim().isEmpty()) {
-            return null;
+    private SdkMeasurement measurementOf(QcmRecord record, List<QcmRecordPoint> pointRows,
+                                         Class<? extends SdkMeasurement> expectedType) {
+        SdkMeasurement measurement = MeasurementAssembler.assembleFromRecord(record, pointRows,
+                // 配对零点记录查询面：跨度分型 pairedZeroPass 的数据源（主键单行读，判定事实只在零点记录行上）
+                recordMapper::selectById);
+        if (measurement != null && expectedType != null && !expectedType.isInstance(measurement)) {
+            throw new IllegalArgumentException("记录质控类型与查询分型 "
+                    + expectedType.getSimpleName() + " 不符: recordId=" + record.getId());
         }
-        try {
-            List<Object> rows = JsonUtils.parseList(deviceCoeffsJson, Object.class);
-            List<SdkDeviceCoefficient> coefficients = new ArrayList<>(rows.size());
-            for (Object row : rows) {
-                Map<?, ?> coeff = (Map<?, ?>) row;
-                coefficients.add(SdkDeviceCoefficient.builder()
-                        .channel((String) coeff.get("channel"))
-                        .slopeBefore(floatOf(coeff.get("slopeBefore")))
-                        .interceptBefore(floatOf(coeff.get("interceptBefore")))
-                        .slopeAfter(floatOf(coeff.get("slopeAfter")))
-                        .interceptAfter(floatOf(coeff.get("interceptAfter")))
-                        .reason((String) coeff.get("reason"))
-                        .build());
-            }
-            return coefficients;
-        } catch (RuntimeException e) {
-            throw new IllegalStateException("device_coeffs 非法 JSON: recordId=" + recordId, e);
-        }
-    }
-
-    /** jsonb 数值按 Jackson 缺省映射（整数 Integer/小数 Double）→ Float 原值转换，不修约（SDK 是原值面）。 */
-    private static Float floatOf(Object value) {
-        return value == null ? null : ((Number) value).floatValue();
+        return measurement;
     }
 
     /** instruments JSON 数组串 → api 仪器列表；空/非法返回空列表（如实呈现，不伪造）。 */

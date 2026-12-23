@@ -85,6 +85,11 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             <if test="parameter != null  and parameter != ''"> and parameter = #{parameter}</if>
             <if test="executionStatus != null "> and execution_status = #{executionStatus}</if>
             <if test="triggerUser != null and triggerUser != ''"> and trigger_user = #{triggerUser}</if>
+            <!-- 列表三句柄筛选（记录列即过滤词汇）：planId/batchId/triggerRequestId 精确匹配，
+                 与 SDK 结果查询的 plan_id/batch_id/trigger_request_id 条件同源 -->
+            <if test="planId != null"> and plan_id = #{planId}</if>
+            <if test="batchId != null and batchId != ''"> and batch_id = #{batchId}</if>
+            <if test="triggerRequestId != null and triggerRequestId != ''"> and trigger_request_id = #{triggerRequestId}</if>
             <if test="beginEndTime != null and endEndTime != null"> and end_time between #{beginEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP} and #{endEndTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
             <!-- records 页「开始时间」筛选：start_time between 含边界（与 selectByFilter 时间窗语义一致） -->
             <if test="beginStartTime != null and endStartTime != null"> and start_time between #{beginStartTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP} and #{endStartTime,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
@@ -119,19 +124,30 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         where id = #{id}
     </select>
 
-    <!-- SDK 结果过滤查询（§4.1）：时间窗按 start_time 含边界；调用方以 limit=上限+1 探测超限 -->
+    <!-- SDK 过滤查询共享 where 条件（时间条件不进片段：start_time 版闭区间与 end_time 版
+         半开区间归属列/开闭都不同，留在各自块内防语义串味）；五个同构维度两版共用不重复抄。 -->
+    <!-- 三个 SDK 查询块共享的条件片段：mybatis 单参 @Param 注解下入参缺键即 null、对应 <if> 条件
+         自然跳过——selectByFilterPaged 未声明 qcType/triggerSource 两参，共享片段里的这两条件在
+         分页块恒 null 不生效（分页块的类型圈定走专属 qcTypeCodes 条件），共享片段不改不拆
+         （mapper 签名已在兼容台账精确登记）。 -->
+    <sql id="sdkFilterCoreConditions">
+        <if test="qcType != null and qcType != ''"> and quality_control_type = #{qcType}</if>
+        <if test="instrument != null and instrument != ''"> and parameter = #{instrument}</if>
+        <if test="triggerSource != null and triggerSource != ''"> and task_type = #{triggerSource}</if>
+        <if test="batchId != null and batchId != ''"> and batch_id = #{batchId}</if>
+        <if test="triggerRequestId != null and triggerRequestId != ''"> and trigger_request_id = #{triggerRequestId}</if>
+    </sql>
+
+    <!-- SDK 结果过滤查询（§4.1）：时间窗按 start_time 含边界；调用方以 limit=上限+1 探测超限；
+         id tiebreaker 使 start_time 平键行构成全序（行集不变，平键次序确定化） -->
     <select id="selectByFilter" resultMap="QcmRecordResult">
         <include refid="selectQcmRecordVo"/>
         <where>
             <if test="begin != null"> and start_time &gt;= #{begin,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
             <if test="end != null"> and start_time &lt;= #{end,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
-            <if test="qcType != null and qcType != ''"> and quality_control_type = #{qcType}</if>
-            <if test="instrument != null and instrument != ''"> and parameter = #{instrument}</if>
-            <if test="triggerSource != null and triggerSource != ''"> and task_type = #{triggerSource}</if>
-            <if test="batchId != null and batchId != ''"> and batch_id = #{batchId}</if>
-            <if test="triggerRequestId != null and triggerRequestId != ''"> and trigger_request_id = #{triggerRequestId}</if>
+            <include refid="sdkFilterCoreConditions"/>
         </where>
-        order by start_time desc
+        order by start_time desc, id desc
         limit #{limit}
     </select>
 
@@ -145,14 +161,30 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
             and end_time is not null
             <if test="begin != null"> and end_time &gt;= #{begin,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
             <if test="end != null"> and end_time &lt; #{end,typeHandler=com.ecat.integration.EnvQualityControlManagerIntegration.support.TimestamptzInstantTypeHandler,jdbcType=TIMESTAMP}</if>
-            <if test="qcType != null and qcType != ''"> and quality_control_type = #{qcType}</if>
-            <if test="instrument != null and instrument != ''"> and parameter = #{instrument}</if>
-            <if test="triggerSource != null and triggerSource != ''"> and task_type = #{triggerSource}</if>
-            <if test="batchId != null and batchId != ''"> and batch_id = #{batchId}</if>
-            <if test="triggerRequestId != null and triggerRequestId != ''"> and trigger_request_id = #{triggerRequestId}</if>
+            <include refid="sdkFilterCoreConditions"/>
         </where>
         order by end_time asc, id asc
         limit #{limit}
+    </select>
+
+    <!-- SDK 分型分页查询（设计稿 §1.3，queryResultsByFilter(SdkResultQuery) 专用）：
+         条件 = 共享片段 + plan_id/execution_status 两专属维度；start_time 降序 + id tiebreaker
+         构成全序（OFFSET 翻页不漏行/重行）；limit/offset 页切片（offset 由调用方按 index×size 换算）。
+         无上限探测——分页本身封顶单页行数，与 selectByFilter 的「超限 IAE」语义不同。 -->
+    <select id="selectByFilterPaged" resultMap="QcmRecordResult">
+        <include refid="selectQcmRecordVo"/>
+        <where>
+            <include refid="sdkFilterCoreConditions"/>
+            <!-- 分型圈定的类型码集（measurement 分型契约：不带 qcType 子过滤也只落本分型类型） -->
+            <if test="qcTypeCodes != null and qcTypeCodes.size() > 0">
+                and quality_control_type in
+                <foreach item="code" collection="qcTypeCodes" open="(" separator="," close=")">#{code}</foreach>
+            </if>
+            <if test="planId != null"> and plan_id = #{planId}</if>
+            <if test="executionStatus != null"> and execution_status = #{executionStatus}</if>
+        </where>
+        order by start_time desc, id desc
+        limit #{limit} offset #{offset}
     </select>
 
     <!-- 中止入口轻量查询（G-PERF-6）：只取存在性/批次定位三列，不加载 execution_log 大字段 -->

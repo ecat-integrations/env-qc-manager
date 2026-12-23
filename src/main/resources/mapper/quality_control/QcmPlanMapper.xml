@@ -54,9 +54,22 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     <select id="selectList" parameterType="com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan" resultMap="QcmPlanResult">
         <include refid="selectQcmPlanVo"/>
         <where>
+            <if test="id != null"> and id = #{id}</if>
             <if test="status != null and status != ''"> and status = #{status}</if>
             <if test="qcType != null and qcType != ''"> and qc_type = #{qcType}</if>
             <if test="planName != null and planName != ''"> and plan_name like concat('%', #{planName}, '%')</if>
+            <!-- 仪器筛选：instruments 为 jsonb 数组（存 ParameterEnum 名，如 ["SO2","NO2"]），
+                 数组成员包含算子 @>（jsonb 无 like/~~ 算子，文本 like 真库即 42883；
+                 @> 不依赖 jsonb 文本格式，"CO" 不会误中 "NO2"），#{param} 占位无注入面 -->
+            <if test="instrument != null and instrument != ''"> and instruments @> cast(concat('["', #{instrument}, '"]') as jsonb)</if>
+            <!-- 启停筛选：enabled 与 SdkPlanSetting.enabled 同语义（true=ACTIVE / false=非 ACTIVE），
+                 与既有 status 精确条件并存（同给时取交集） -->
+            <if test="enabled != null">
+                <choose>
+                    <when test="enabled"> and status = 'ACTIVE'</when>
+                    <otherwise> and status != 'ACTIVE'</otherwise>
+                </choose>
+            </if>
         </where>
         <!-- id 唯一 tiebreaker：create_time 平键行（集合工厂微秒级相邻）在 OFFSET 翻页边界
              会漏行/重行，时间键+id 才构成全序 -->

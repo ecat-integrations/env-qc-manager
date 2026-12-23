@@ -105,6 +105,15 @@ public enum QualityControlTypeEnum {
     }
 
     /**
+     * 只检查族：零点只检查（码 8，多仪器零点只检查台账同落码 8）与跨度只检查（码 9）。
+     * 用途=校准后系数展示推导的适用族（只检查任务契约不下发自动校准，校准后系数恒 null
+     * 属「未发生校准」而非不可读）——装配面 measurement 与记录详情读出共用本判定。
+     */
+    public boolean isCheckOnlyFamily() {
+        return this == ZERO_CHECK_ONLY || this == SPAN_CHECK_ONLY;
+    }
+
+    /**
      * 旧库遗留类型标识（G-STD-4）：历史记录 {@code quality_control_type} 直接存名 {@code "calibration_check"}
      * （臭氧校准设备量值传递记录），新记录一律存数字码。仅报告生成侧比对使用；不作为枚举常量加入，
      * 避免泄漏进计划/任务配置的类型白名单（getAllQualityControlTypeNameSet / PlanParamValidator）。

@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.time.Instant;
 
@@ -95,4 +96,19 @@ public class QcmPlan {
      * 由 service 在列表/详情出参时解析 schedule_config 填充，仅用于展示。
      */
     private String scheduleSummary;
+
+    /**
+     * 查询条件：是否启用（非表列，仅 selectList where 用）。true=ACTIVE / false=非 ACTIVE
+     * （含 PAUSED/FINISHED），与 {@code SdkPlanFilter.enabled} 同语义；REST 列表同名参数透传
+     * （绑定走 Spring data binder，不受 @JsonIgnore 影响）。仅查询面字段，不进响应 JSON。
+     */
+    @JsonIgnore
+    private Boolean enabled;
+
+    /**
+     * 查询条件：仪器名（非表列，仅 selectList where 用）。词汇 = qcm_plan.instruments JSON
+     * 数组存的 ParameterEnum 名（SO2/NO2/CO/O3），数组成员包含匹配。仅查询面字段，不进响应 JSON。
+     */
+    @JsonIgnore
+    private String instrument;
 }

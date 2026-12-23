@@ -5,9 +5,16 @@ import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EcatCoreRuoyiIntegration.EcatCoreRuoyiIntegration;
 import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.Device.DeviceRegistry;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkMeasurement;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStandardGas;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
+import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecordKeyParam;
+import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecordPoint;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
+import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordKeyParamMapper;
+import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordPointMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
+import com.ecat.integration.EnvQualityControlManagerIntegration.service.MeasurementAssembler;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.AccuracyReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.AuditSpanReport;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ConversionReport;
@@ -27,7 +34,6 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.util.LogicDevice
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ZeroSpanDayPairSelector;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QcCurrentUser;
-import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import com.ruoyi.common.core.domain.entity.SysUser;
 import com.ruoyi.common.core.domain.model.LoginUser;
@@ -50,6 +56,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.function.LongFunction;
 
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.recordCreatorRef;
@@ -121,29 +128,6 @@ public class ReportGenerator {
         Map<String, Object> reportData = constructReportContent();
         target.setReportData(reportData);
         target.setReportContent(JsonUtils.toJsonString(reportData));
-    }
-
-    /**
-     * 报表「标气浓度」读链（一本账 2026-09-18 定案）：唯一一级 = qcm_record 表列成对
-     * （受理时定格的 gas_concentration + gas_concentration_unit），值+单位齐才显，否则空。
-     * 旧 execution_log JSON 浓度键已停写停读（作废，不兜底）；live 即时读链整体删除
-     * （报告不直读设备）。O₃ 无钢瓶、未受理定格 → 空（没有就是没有）。
-     */
-    protected String resolveReportStdGasConcentration(QcmRecord... records) {
-        if (records == null) {
-            return "";
-        }
-        for (QcmRecord r : records) {
-            if (r == null || r.getGasConcentration() == null || r.getGasConcentrationUnit() == null) {
-                continue;
-            }
-            String unit = r.getGasConcentrationUnit().trim();
-            String value = r.getGasConcentration().stripTrailingZeros().toPlainString();
-            if (!unit.isEmpty() && !value.isEmpty()) {
-                return value + " " + unit;
-            }
-        }
-        return "";
     }
 
     /**
@@ -223,13 +207,116 @@ public class ReportGenerator {
     }
 
     /**
-     * 关键参数：优先使用 execution_log 中已存快照；否则读当前逻辑设备属性。
-     * {@code beginPickTime}/{@code endPickTime} 在存在 {@link QualityControlExecutionLogHelper#QC_PHASE_TIMELINES_KEY}
-     * 读数相位时已解析为该窗口（供将来按时刻查询历史读数时沿用），当前实现仍与即时读数一致。
+     * 点表行读取（measurement 装配的供给面）：qcm_record_point 子表按记录 id 读出，
+     * 经 ruoyi 集成 Spring 上下文取 mapper；无集成/无 id/无行返回空表（子表缺失=存量语义，
+     * 装配器按空序列面处理，报告表格相应为空）。
      */
-    protected List<Map<String, Object>> queryKeyParameters(
-            Instant beginPickTime, Instant endPickTime, String param, String deviceId) {
-        return LogicDeviceReportSupport.buildAnalyzerKeyParameters(core, param);
+    protected List<QcmRecordPoint> recordPointRows(QcmRecord record) {
+        ensureRuoyiIntegration();
+        if (mry == null || record == null || record.getId() == null) {
+            return Collections.emptyList();
+        }
+        QcmRecordPointMapper pointMapper = mry.getSpringBean(QcmRecordPointMapper.class);
+        if (pointMapper == null) {
+            return Collections.emptyList();
+        }
+        List<QcmRecordPoint> rows = pointMapper.selectByRecordId(record.getId());
+        return rows != null ? rows : Collections.<QcmRecordPoint>emptyList();
+    }
+
+    /**
+     * 读面同源装配（D43/D47 一个入口）：报告数据格的唯一取数入口，机器值与展示串都从
+     * measurement 派生。{@code pairedRecordLookup} 仅跨度分型消费（pairedZeroPass 的判定
+     * 事实在零点记录行上）；零跨报告传已解析的配对零点记录（id 相等才命中，已删如实 null）。
+     */
+    protected SdkMeasurement measurementOf(QcmRecord record, Function<Long, QcmRecord> pairedRecordLookup) {
+        return MeasurementAssembler.assembleFromRecord(record, recordPointRows(record), pairedRecordLookup);
+    }
+
+    /** 读面同源装配便捷面：无配对零点查询需求的分型用（配对零点组各字段如实 null）。 */
+    protected SdkMeasurement measurementOf(QcmRecord record) {
+        return measurementOf(record, null);
+    }
+
+    /**
+     * 仪器实例名/编号（R5 两面都用冻结列）：完成时冻结的 instrument_name/instrument_no 列优先，
+     * 列空才回退 live 设备表解析（历史记录未冻结时兜底，SDK 头字段给 null 不兜——文档声明）。
+     * 返回 [名称, 编号]，缺项空串。
+     */
+    protected String[] resolveInstrumentNameAndNo(QcmRecord record, String param) {
+        String name = record != null && record.getInstrumentName() != null ? record.getInstrumentName().trim() : "";
+        String sn = record != null && record.getInstrumentNo() != null ? record.getInstrumentNo().trim() : "";
+        if ((name.isEmpty() || sn.isEmpty()) && param != null) {
+            DeviceBase device = getDeviceInfo(param);
+            if (device != null) {
+                if (name.isEmpty() && device.getName() != null) {
+                    name = device.getName().trim();
+                }
+                if (sn.isEmpty() && device.getSn() != null) {
+                    sn = device.getSn().trim();
+                }
+            }
+        }
+        return new String[]{name, sn};
+    }
+
+    /**
+     * 关键参数冻结行（qcm_record_key_param 子表，SDK {@code KeyParameter} 同一数据源）：
+     * 按传入记录序合并成报告行形态 {tName, tValue, tRange}——写入侧 value=纯值串、unit 另存
+     * 列（可空，ResultSnapshotWriter 逐列落库），渲染=值原文、unit 非空补拼在值后；
+     * refRange 空如实空串。live 设备表兜底与单位补全已删除（SDK 给什么报告显示什么，R5）。
+     */
+    protected List<Map<String, Object>> recordKeyParameterRows(QcmRecord... records) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (records == null) {
+            return rows;
+        }
+        QcmRecordKeyParamMapper keyParamMapper = null;
+        for (QcmRecord r : records) {
+            if (r == null || r.getId() == null) {
+                continue;
+            }
+            ensureRuoyiIntegration();
+            if (mry == null) {
+                return rows;
+            }
+            if (keyParamMapper == null) {
+                keyParamMapper = mry.getSpringBean(QcmRecordKeyParamMapper.class);
+            }
+            if (keyParamMapper == null) {
+                return rows;
+            }
+            List<QcmRecordKeyParam> keyRows = keyParamMapper.selectByRecordId(r.getId());
+            if (keyRows == null) {
+                continue;
+            }
+            for (QcmRecordKeyParam k : keyRows) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("tName", k.getName() != null ? k.getName() : "");
+                String value = k.getValue() != null ? k.getValue() : "";
+                String unit = k.getUnit() != null ? k.getUnit().trim() : "";
+                row.put("tValue", unit.isEmpty() ? value : value + " " + unit);
+                row.put("tRange", k.getRefRange() != null ? k.getRefRange() : "");
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    /**
+     * 标气钢瓶快照（受理定格成对列，SDK 头字段同一装配）：按传入序取第一条非 null 快照。
+     * O₃ 无钢瓶/未受理定格时各记录均 null，调用方按空渲染（没有就是没有）。
+     */
+    protected static SdkStandardGas standardGasOfFirst(QcmRecord... records) {
+        if (records != null) {
+            for (QcmRecord r : records) {
+                SdkStandardGas gas = MeasurementAssembler.standardGasOf(r);
+                if (gas != null) {
+                    return gas;
+                }
+            }
+        }
+        return null;
     }
 
     /**

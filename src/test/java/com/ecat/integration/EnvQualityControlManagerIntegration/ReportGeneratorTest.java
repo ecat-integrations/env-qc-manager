@@ -288,9 +288,17 @@ class ReportGeneratorTest {
     // ===== 标气浓度一本账读链（2026-09-18 定案）：唯一一级=qcm_record 表列成对；JSON 键停读作废 =====
 
     /** protected 方法测试缝：包内子类暴露（不放宽生产可见性）。 */
-    private static class ExposedGen extends ReportGenerator {
-        ExposedGen(EcatCore core) { super(core); }
-        String resolve(QcmRecord... rs) { return resolveReportStdGasConcentration(rs); }
+    private static String resolve(QcmRecord... rs) {
+        // 表头标气格的同一装配（报告改线后取受理定格钢瓶快照）：量 display() 即报告文本；
+        // 按传入序取第一条非 null 快照（与报告侧 standardGasOfFirst 同一规则）
+        for (QcmRecord r : rs) {
+            com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStandardGas gas =
+                    com.ecat.integration.EnvQualityControlManagerIntegration.service.MeasurementAssembler.standardGasOf(r);
+            if (gas != null && gas.getConcentration() != null) {
+                return gas.getConcentration().display();
+            }
+        }
+        return "";
     }
 
     /** 表列成对（受理定格）：值+单位齐 → "50 ppm"；旧 JSON 键不再兜底（已作废）。 */
@@ -300,7 +308,7 @@ class ReportGeneratorTest {
         r.setExecutionLog("{\"stdGasConcentration\":\"99.0\",\"stdGasConcentrationUnit\":\"ppb\"}");
         r.setGasConcentration(new java.math.BigDecimal("50.0"));
         r.setGasConcentrationUnit("ppm");
-        assertEquals("50 ppm", new ExposedGen(mockEcatCore).resolve(r));
+        assertEquals("50 ppm", resolve(r));
     }
 
     /** 只有旧 JSON 键、无表列（停读后的存量行）→ 显空：JSON 浓度键作废，不兜底。 */
@@ -308,7 +316,7 @@ class ReportGeneratorTest {
     void stdGasConcentration_legacyJsonOnly_empty() {
         QcmRecord r = new QcmRecord();
         r.setExecutionLog("{\"stdGasConcentration\":\"99.0\",\"stdGasConcentrationUnit\":\"ppb\"}");
-        assertEquals("", new ExposedGen(mockEcatCore).resolve(r));
+        assertEquals("", resolve(r));
     }
 
     /** 表列值在而单位缺（不成对）→ 显空不猜单位，禁止裸数字。 */
@@ -316,7 +324,7 @@ class ReportGeneratorTest {
     void stdGasConcentration_columnsWithoutUnit_empty() {
         QcmRecord r = new QcmRecord();
         r.setGasConcentration(new java.math.BigDecimal("50.0"));
-        assertEquals("", new ExposedGen(mockEcatCore).resolve(r));
+        assertEquals("", resolve(r));
     }
 
     /** 零跨两行同仪器：首行无定格、次行成对 → 取次行（同一钢瓶气，任一完整定格即可）。 */
@@ -326,7 +334,7 @@ class ReportGeneratorTest {
         QcmRecord span = new QcmRecord();
         span.setGasConcentration(new java.math.BigDecimal("50.0"));
         span.setGasConcentrationUnit("ppm");
-        assertEquals("50 ppm", new ExposedGen(mockEcatCore).resolve(zero, span));
+        assertEquals("50 ppm", resolve(zero, span));
     }
 
     @Test

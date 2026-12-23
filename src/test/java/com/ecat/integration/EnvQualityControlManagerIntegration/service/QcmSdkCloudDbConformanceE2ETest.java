@@ -10,6 +10,7 @@ import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanSetti
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkPlanStatus;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQcType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkRecordDetail;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.DailySchedule;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkScheduleType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTriggerSource;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmPlan;
@@ -292,7 +293,7 @@ class QcmSdkCloudDbConformanceE2ETest {
         assertTrue(results.size() >= RECON_SO2_SPAN_ROW_FLOOR,
                 "SO2+跨度核查命中行数低于侦察下限，部署库可能被清理（实得 " + results.size() + "）");
         int busyRows = 0;
-        for (SdkExecutionResult result : results) {
+        for (SdkExecutionResult<?> result : results) {
             assertEquals(SdkInstrument.SO2, result.getInstrument());
             assertEquals(SdkQcType.SPAN_CHECK, result.getQcType());
             assertNotNull(result.getExecutionStatusName(), "执行状态须译成 api 枚举");
@@ -321,7 +322,7 @@ class QcmSdkCloudDbConformanceE2ETest {
         assertEquals(expectedTaskTypeCode, query.params.get("triggerSource"),
                 "触发源过滤下 SQL 的应是 task_type 编码");
         assertFalse(results.isEmpty(), source + " 源在部署库应有历史行");
-        for (SdkExecutionResult result : results) {
+        for (SdkExecutionResult<?> result : results) {
             assertEquals(source, result.getTriggerSource(), "往返后触发源词汇不得漂移");
         }
     }
@@ -347,7 +348,7 @@ class QcmSdkCloudDbConformanceE2ETest {
 
     @Test
     void getExecutionResult_assemblesFiveLayerStructureFromRealSubTables() {
-        SdkExecutionResult result = sdk.getExecutionResult(RECON_RECORD_ID);
+        SdkExecutionResult<?> result = sdk.getExecutionResult(RECON_RECORD_ID);
 
         assertEquals(RECON_RECORD_ID, result.getRecordId());
         assertEquals(SdkQcType.SPAN_CHECK, result.getQcType());
@@ -368,7 +369,7 @@ class QcmSdkCloudDbConformanceE2ETest {
         boolean sawFinished = false;
         for (SdkPlanSetting setting : all) {
             assertNotNull(setting.getQcType(), "计划侧 qc_type 均 name 落库，必须全部译出");
-            assertNotNull(setting.getScheduleType());
+            assertNotNull(setting.getSchedule());
             assertNotNull(setting.getStatus());
             assertNotNull(setting.getInstruments());
             if (setting.getStatus() == SdkPlanStatus.FINISHED) {
@@ -382,10 +383,13 @@ class QcmSdkCloudDbConformanceE2ETest {
         assertEquals(Arrays.asList(SdkInstrument.SO2, SdkInstrument.NO2, SdkInstrument.CO, SdkInstrument.O3),
                 multiZero.getInstruments());
         assertEquals(SdkPlanStatus.PAUSED, multiZero.getStatus());
+        // 扁平 getter（5.2.0 已发契约）与结构化 schedule 同值（同一解析派生，A 方案双轨）
         assertEquals(SdkScheduleType.DAILY, multiZero.getScheduleType());
-        assertFalse(multiZero.isEnabled());
         assertEquals(0, multiZero.getHour());
         assertEquals(0, multiZero.getMinute());
+        assertEquals(((DailySchedule) multiZero.getSchedule()).getTime().getHour(), multiZero.getHour());
+        assertEquals(((DailySchedule) multiZero.getSchedule()).getTime().getMinute(), multiZero.getMinute());
+        assertFalse(multiZero.isEnabled());
 
         List<SdkPlanSetting> active = sdk.queryPlans(SdkPlanStatus.ACTIVE);
         assertFalse(active.isEmpty());
@@ -399,6 +403,9 @@ class QcmSdkCloudDbConformanceE2ETest {
         assertEquals(SdkScheduleType.DAILY, spanSo2.getScheduleType());
         assertEquals(6, spanSo2.getHour());
         assertEquals(48, spanSo2.getMinute());
+        assertEquals(java.time.LocalTime.of(6, 48), ((DailySchedule) spanSo2.getSchedule()).getTime());
+        assertEquals(((DailySchedule) spanSo2.getSchedule()).getTime().getHour(), spanSo2.getHour());
+        assertEquals(((DailySchedule) spanSo2.getSchedule()).getTime().getMinute(), spanSo2.getMinute());
         for (SdkPlanSetting setting : active) {
             if (setting.getPlanId() == RECON_MULTI_ZERO_PLAN_ID) {
                 throw new AssertionError("PAUSED 计划不得出现在 ACTIVE 过滤结果里");

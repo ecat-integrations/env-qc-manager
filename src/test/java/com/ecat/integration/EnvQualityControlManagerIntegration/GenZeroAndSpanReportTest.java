@@ -8,7 +8,9 @@ import com.ecat.core.Integration.IntegrationRegistry;
 import com.ecat.core.Utils.DateTimeUtils;
 import com.ecat.integration.EcatCoreRuoyiIntegration.EcatCoreRuoyiIntegration;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
+import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecordKeyParam;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmReport;
+import com.ecat.integration.EnvQualityControlManagerIntegration.mapper.QcmRecordKeyParamMapper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmRecordService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.ZeroRecordPairingService;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
@@ -29,6 +31,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
@@ -247,7 +250,39 @@ class GenZeroAndSpanReportTest {
     }
 
     @Test
-    void calibrationResponse_emptyWhenCalibratedButNoVerification_andDropsPrimaryConcKeyParams() {
+    void keyParameters_fromFrozenTable_liveFallbackAndEnrichDropped() {
+        // 关键参数行改线（R5）：唯一来源=qcm_record_key_param 冻结子表（SDK KeyParameter 同源），
+        // 行值原文渲染（写入侧契约=单位已并入 value）；log 快照合并与 live 设备表兜底、单位补全删除——
+        // 日志快照里的主浓度残留行不再出现，SDK 给什么报告显示什么。
+        QcmRecord zero = zeroUnchecked(0.2);
+        QcmRecord span = createSpanCheckRecord("1");
+        span.setExecutionLog("{"
+                + "\"resultValue\":1.1,\"stdValue\":400.0,\"deviceValue\":395.0,\"isPass\":true},"
+                + "\"keyParametersSnapshot\":["
+                + "{\"tName\":\"CO浓度\",\"tValue\":\"1\"},"
+                + "{\"tName\":\"样气流量\",\"tValue\":\"0.5\"}"
+                + "]}");
+        QcmRecordKeyParamMapper keyParamMapper = mock(QcmRecordKeyParamMapper.class);
+        lenient().when(mockMry.getSpringBean(QcmRecordKeyParamMapper.class)).thenReturn(keyParamMapper);
+        lenient().when(keyParamMapper.selectByRecordId(1L)).thenReturn(Collections.emptyList());
+        QcmRecordKeyParam flowRow = new QcmRecordKeyParam();
+        flowRow.setName("样气流量");
+        flowRow.setValue("0.5");
+        flowRow.setUnit("L/min");
+        flowRow.setRefRange("");
+        lenient().when(keyParamMapper.selectByRecordId(2L)).thenReturn(Collections.singletonList(flowRow));
+
+        Map<String, Object> c = contentOf(gen(zero, span));
+        List<Map<String, Object>> keyParams = keyParametersOf(c);
+        assertEquals(1, keyParams.size(), "关键参数只出冻结子表行（log 快照合并已删）");
+        assertEquals("样气流量", keyParams.get(0).get("tName"));
+        assertEquals("0.5 L/min", keyParams.get(0).get("tValue"), "unit 非空时补拼在值后");
+        assertEquals("", keyParams.get(0).get("tRange"));
+    }
+
+    @Test
+    void calibrationResponse_emptyWhenCalibratedButNoVerification() {
+        // 已完成自动校准相位但无复测值/复测分钟：标定值列空、机器值 null、单位照常（不适用与无值同形输出）
         QcmRecord zero = createZeroCheckRecord("1");
         zero.setExecutionLog("{"
                 + "\"result\":{"
@@ -256,41 +291,13 @@ class GenZeroAndSpanReportTest {
                 + "\"deviceValue\":-7.5,"
                 + "\"isPass\":true"
                 + "},"
-                + "\"qcPhaseTimelines\":[{\"phaseCode\":\"calibration\",\"endTimeMillis\":1736470800000}],"
-                + "\"keyParametersSnapshot\":["
-                + "{\"tName\":\"CO浓度\",\"tValue\":\"1\"},"
-                + "{\"tName\":\"样气流量\",\"tValue\":\"0.5\"}"
-                + "]"
+                + "\"qcPhaseTimelines\":[{\"phaseCode\":\"calibration\",\"endTimeMillis\":1736470800000}]"
                 + "}");
-        QcmRecord span = createSpanCheckRecord("1");
-        span.setExecutionLog("{"
-                + "\"result\":{"
-                + "\"resultValue\":1.1,"
-                + "\"stdValue\":400.0,"
-                + "\"deviceValue\":395.0,"
-                + "\"isPass\":true"
-                + "},"
-                + "\"qcPhaseTimelines\":[{\"phaseCode\":\"calibration\",\"endTimeMillis\":1736474400000}]"
-                + "}");
-
-        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
-                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
-                .thenReturn(Arrays.asList(zero, span));
-        DeviceBase so2Device = createMockDevice("esa-so2", "SO2分析仪", "SN-SO2-001", "SO2");
-        when(mockDeviceRegistry.getDeviceByID("esa-so2")).thenReturn(so2Device);
-
-        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
-        assertEquals(1, reports.size());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> reportData = reports.get(0).getReportData();
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> points = (List<Map<String, Object>>) reportData.get("calibration_points");
-        assertEquals("", points.get(0).get("calibration_value"));
-        assertEquals("", points.get(1).get("calibration_value"));
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> keyParams = (List<Map<String, Object>>) reportData.get("key_parameters");
-        assertEquals(1, keyParams.size());
-        assertEquals("样气流量", keyParams.get(0).get("tName"));
+        Map<String, Object> c = contentOf(gen(zero, spanStable()));
+        List<Map<String, Object>> pts = calibrationPoints(c);
+        assertEquals("-", pts.get(0).get("calibration_value"), "量缺失统一占位横杠（展示口径 D 表）");
+        assertNull(pts.get(0).get("calibration_value_num"));
+        assertEquals("ppb", pts.get(0).get("calibration_value_unit"));
     }
 
     @Test
@@ -309,7 +316,7 @@ class GenZeroAndSpanReportTest {
         assertEquals(1, reports.size());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> pts = (List<Map<String, Object>>) reports.get(0).getReportData().get("calibration_points");
-        assertEquals("", pts.get(0).get("calibration_value"), "只检查侧标定值为空");
+        assertEquals("-", pts.get(0).get("calibration_value"), "只检查侧标定值无值占位横杠（展示口径 D 表）");
         assertNotEquals("", pts.get(0).get("display_value"), "只检查侧显示值有值");
         assertNotEquals("", pts.get(1).get("calibration_value"), "及校准侧各自独立判断");
         assertFalse(QualityControlExecutionLogHelper.hasCompletedCalibrationPhase(checkOnlyZero.getExecutionLog()),
@@ -350,7 +357,7 @@ class GenZeroAndSpanReportTest {
         Map<String, Object> content = reports.get(0).getReportData();
         Map<String, Object> info = (Map<String, Object>) content.get("instrument_info");
         assertEquals("400 ppb", info.get("gas_concentration"));
-        assertEquals(new BigDecimal("400.00"), info.get("gas_concentration_num"));   // 档案对 concentration()：SO₂ 口径 2 位，400→400.00
+        assertEquals(new BigDecimal("400"), info.get("gas_concentration_num"));      // 受理定格档案量落库原值直取（不再二次修约）
         assertEquals("ppb", info.get("gas_concentration_unit"));
         List<Map<String, Object>> pts = (List<Map<String, Object>>) content.get("calibration_points");
         assertEquals("0.35 ppb", pts.get(0).get("display_value"));
@@ -358,7 +365,7 @@ class GenZeroAndSpanReportTest {
         assertEquals("ppb", pts.get(0).get("display_value_unit"));
         assertEquals("398.77 ppb", pts.get(1).get("display_value"));                 // SO₂ 2 位：398.7654→398.77
         assertEquals(new BigDecimal("398.77"), pts.get(1).get("display_value_num")); // SO₂ 2 位：398.7654→398.77
-        assertEquals("500ppb", content.get("full_span"));
+        assertEquals("500 ppb", content.get("full_span"));   // 满量程展示常量与 display() 同一「值+空格+单位」口径
         assertEquals(new BigDecimal("500.00"), content.get("full_span_num"));        // 满量程常量机器值走 concentration()：SO₂ 口径 2 位，500→500.00
         assertEquals("ppb", content.get("full_span_unit"));
         assertEquals("-0.3 %", content.get("span_80_drift_result"));  // 跨度漂移百分比 1 位，与机器值 -0.3 同源
@@ -384,10 +391,10 @@ class GenZeroAndSpanReportTest {
         assertEquals(1, reports.size());
         List<Map<String, Object>> pts =
                 (List<Map<String, Object>>) reports.get(0).getReportData().get("calibration_points");
-        assertEquals("", pts.get(0).get("calibration_value"));
+        assertEquals("-", pts.get(0).get("calibration_value"));
         assertNull(pts.get(0).get("calibration_value_num"));
         assertEquals("ppb", pts.get(0).get("calibration_value_unit"));
-        assertNotEquals("", pts.get(1).get("calibration_value"));
+        assertNotEquals("-", pts.get(1).get("calibration_value"));
         assertNotNull(pts.get(1).get("calibration_value_num"));
     }
 
@@ -418,14 +425,14 @@ class GenZeroAndSpanReportTest {
         assertEquals("40 ppm", pts.get(0).get("display_value"));
         assertEquals(new BigDecimal("40.000"), pts.get(0).get("display_value_num"));
         assertEquals("ppm", pts.get(0).get("display_value_unit"));
-        assertEquals("50ppm", content.get("full_span"));
+        assertEquals("50 ppm", content.get("full_span"));
         assertEquals(new BigDecimal("50.00"), content.get("full_span_num"));  // CO 满量程常量 2 位（同 SO2 侧 500.00）
         assertEquals("ppm", content.get("full_span_unit"));
     }
 
     // ==================== 跨度漂移配对呈现（零点行形态 / span_zero_note / 设备系数行） ====================
     // 期望值均由 execution_log 源值独立复算：漂移 = (deviceValue − 所减零点 − stdValue) ÷ stdValue × 100，
-    // 百分比 1 位 HALF_EVEN；浓度展示经 ReportValue.reading 同一修约（SO₂ 2 位）。
+    // 百分比 1 位 HALF_EVEN；浓度展示经量工厂同一修约（SO₂ 2 位，display() 口径）。
 
     @Test
     void reportSpanDrift_equalsRecordCalculatedValue_andNoteNamesSource() {
@@ -443,16 +450,16 @@ class GenZeroAndSpanReportTest {
         // 录入 0.5；夹具漂移 (398.375 − 0.5 − 400) ÷ 400 × 100 = −0.53125，源值与示意一致
         Map<String, Object> c = contentOf(gen(spanManual(0.5, -0.53125)));
         List<Map<String, Object>> pts = calibrationPoints(c);
-        assertEquals("—", pts.get(0).get("start_time"));
-        assertEquals("—", pts.get(0).get("end_time"));
-        assertEquals("—", pts.get(0).get("standard_concentration"));
-        assertEquals("—", pts.get(0).get("calibration_value"));
+        assertEquals("-", pts.get(0).get("start_time"));
+        assertEquals("-", pts.get(0).get("end_time"));
+        assertEquals("-", pts.get(0).get("standard_concentration"));
+        assertEquals("-", pts.get(0).get("calibration_value"));
         assertEquals("0.5 ppb", pts.get(0).get("display_value"));
         assertEquals("0.5 ppb", c.get("zero_drift_result"));
         assertEquals(new BigDecimal("0.50"), pts.get(0).get("display_value_num"));   // SO₂ 2 位：0.5→0.50
         assertNull(pts.get(0).get("standard_concentration_num"));
         assertEquals("ppb", pts.get(0).get("standard_concentration_unit"));
-        assertEquals("—", c.get("zero_calibration_result"));
+        assertEquals("-", c.get("zero_calibration_result"));
         assertEquals("零点漂移为人工录入", c.get("span_zero_note"));
         assertEquals("pass", instrumentInfoOf(c).get("qc_stamp"), "零点侧无结论，合格章只看跨度侧");
     }
@@ -462,9 +469,9 @@ class GenZeroAndSpanReportTest {
         Map<String, Object> c = contentOf(gen(spanOnly(400, 400.4)));
         List<Map<String, Object>> pts = calibrationPoints(c);
         for (String k : new String[]{"start_time", "end_time", "standard_concentration", "display_value", "calibration_value"}) {
-            assertEquals("—", pts.get(0).get(k), k);
+            assertEquals("-", pts.get(0).get(k), k);
         }
-        assertEquals("—", c.get("zero_drift_result"));
+        assertEquals("-", c.get("zero_drift_result"));
         assertNull(c.get("zero_drift_result_num"));
         assertEquals("未配对零点记录，跨度漂移未减零点", c.get("span_zero_note"));
         assertEquals("pass", instrumentInfoOf(c).get("qc_stamp"));
@@ -473,7 +480,7 @@ class GenZeroAndSpanReportTest {
     @Test
     void zeroRow_pairedZeroDeleted_allDash_noteSaysDeleted() {
         Map<String, Object> c = contentOf(gen(null, spanWithDeletedPair()));
-        assertEquals("—", calibrationPoints(c).get(0).get("display_value"));
+        assertEquals("-", calibrationPoints(c).get(0).get("display_value"));
         assertEquals("配对的零点记录已删除", c.get("span_zero_note"));
     }
 
@@ -483,7 +490,7 @@ class GenZeroAndSpanReportTest {
         QcmRecord zero = zeroUnchecked(0.2);
         zero.setStartTime(endTime);
         Map<String, Object> c = contentOf(gen(zero, spanOnly(400, 400.4)));
-        assertNotEquals("—", calibrationPoints(c).get(0).get("start_time"));
+        assertNotEquals("-", calibrationPoints(c).get(0).get("start_time"));
         assertEquals("先执行跨度后零点，跨度漂移未扣零点漂移", c.get("span_zero_note"));
     }
 
@@ -498,6 +505,7 @@ class GenZeroAndSpanReportTest {
                 + "\"deviceValue\":0.2,"
                 + "\"isPass\":false"
                 + "}");
+        zero.setIsPass(false);
         Map<String, Object> c = contentOf(gen(zero, spanOnly(400, 400.4)));
         assertEquals("0.2 ppb", calibrationPoints(c).get(0).get("display_value"));
         assertEquals("未配对零点记录，跨度漂移未减零点", c.get("span_zero_note"));
@@ -579,25 +587,25 @@ class GenZeroAndSpanReportTest {
     }
 
     @Test
-    void keyParameters_deviceCoefficientRows_singleChannelFour_noxEight_nullShownAsWu() {
+    void keyParameters_deviceCoefficientRows_singleChannelFour_noxEight_nullShownAsDash() {
         Map<String, Object> c = contentOf(genWithCoeffs(singleChannel("SO2", 1.023f, 0.4f, null, null)));
         List<Map<String, Object>> tail = tailRows(c, 4);
         assertEquals(Arrays.asList("校准前斜率", "校准前截距", "校准后斜率", "校准后截距"),
                 Arrays.asList(tail.get(0).get("tName"), tail.get(1).get("tName"),
                         tail.get(2).get("tName"), tail.get(3).get("tName")));
-        assertEquals("1.023", tail.get(0).get("tValue"));
-        assertEquals("无", tail.get(2).get("tValue"));
+        assertEquals("1.02", tail.get(0).get("tValue"));   // 系数裸值：斜率按 CURVE_SLOPE 2 位修约、不带单位（A 表）
+        assertEquals("-", tail.get(2).get("tValue"));
         assertEquals("", tail.get(0).get("tRange"));
         Map<String, Object> nox = contentOf(genWithCoeffs(
                 noxChannels("NO", 1.1f, 0.1f, 1.2f, 0.2f, "NOX", 1.3f, 0.3f, null, null)));
         List<Map<String, Object>> noxTail = tailRows(nox, 8);
         assertEquals(8, noxTail.size());
         assertEquals("NO·校准后截距", noxTail.get(3).get("tName"));
-        assertEquals("0.2", noxTail.get(3).get("tValue"));
+        assertEquals("0.2", noxTail.get(3).get("tValue"));      // 截距按通道原生单位 ppb 3 位修约、裸值不带单位
         assertEquals("NOX·校准前斜率", noxTail.get(4).get("tName"));
         assertEquals("1.3", noxTail.get(4).get("tValue"));
         assertEquals("NOX·校准后斜率", noxTail.get(6).get("tName"));
-        assertEquals("无", noxTail.get(6).get("tValue"));
+        assertEquals("-", noxTail.get(6).get("tValue"));
         assertFalse(hasCoeffRows(contentOf(gen(legacyZero(), legacySpan()))), "存量无 device_coeffs 列不出系数行");
     }
 
@@ -619,12 +627,12 @@ class GenZeroAndSpanReportTest {
 
     @Test
     void keyParameters_coeffRows_afterEqualsBefore_markedUnmodified() {
-        // 校准后系数与校准前同值（数值比较）→「数值（未修改）」；不同 → 裸值；校准前行不加标注
+        // 校准后系数按结构位 modified=false 判定 →「数值（未修改）」（系数裸值不带单位）；不同 → 裸值；校准前行不加标注
         Map<String, Object> unchanged = contentOf(genWithCoeffs(singleChannel("SO2", 1.023f, 0.4f, 1.023f, 0.4f)));
         List<Map<String, Object>> unchangedTail = tailRows(unchanged, 4);
-        assertEquals("1.023（未修改）", unchangedTail.get(2).get("tValue"), "校准后斜率与前值同值→标注未修改");
+        assertEquals("1.02（未修改）", unchangedTail.get(2).get("tValue"), "校准后斜率与前值同值→标注未修改");
         assertEquals("0.4（未修改）", unchangedTail.get(3).get("tValue"), "校准后截距与前值同值→标注未修改");
-        assertEquals("1.023", unchangedTail.get(0).get("tValue"), "校准前斜率行不加标注");
+        assertEquals("1.02", unchangedTail.get(0).get("tValue"), "校准前斜率行不加标注");
         assertEquals("0.4", unchangedTail.get(1).get("tValue"), "校准前截距行不加标注");
 
         Map<String, Object> changed = contentOf(genWithCoeffs(singleChannel("SO2", 1.023f, 0.4f, 1.5f, 0.3f)));
@@ -636,8 +644,9 @@ class GenZeroAndSpanReportTest {
     @Test
     void keyParameters_coeffRows_checkOnlyDerivesAfterFromBefore() {
         // 只检查任务（码 8/9）契约不下发自动校准，校准后系数快照 null 是「未发生校准」而非「没有值」：
-        // 展示推导 after := before，与前值同值落「（未修改）」；检查及校准任务（码 0/1）null 维持「无」不推导。
-        // 跨度侧只检查落码 9（跨度族），码 8 属零点族——族归属决定报告行位，推导规则与族无关。
+        // 展示推导 after := before（装配面同一规则面，5.2.0 已发布行为）→ 与前值同值落「（未修改）」；
+        // 检查及校准任务（码 0/1）null 维持占位横杠不推导。跨度侧只检查落码 9（跨度族），码 8 属零点族——
+        // 族归属决定报告行位，推导规则与族无关。
         QcmRecord zero = zeroUnchecked(0.2);
         zero.setDeviceCoeffs(singleChannel("SO2", 1.023f, 0.4f, null, null));
         QcmRecord span = createSpanCheckRecord("1");
@@ -646,8 +655,8 @@ class GenZeroAndSpanReportTest {
         span.setDriftFormula(ZeroRecordPairingService.DRIFT_FORMULA_SPAN_ONLY);
         span.setDeviceCoeffs(singleChannel("SO2", 1.023f, 0.4f, null, null));
         List<Map<String, Object>> tail = tailRows(contentOf(gen(zero, span)), 8);
-        assertEquals("无", tail.get(2).get("tValue"), "检查及校准记录（码 0）校准后 null 维持「无」");
-        assertEquals("1.023（未修改）", tail.get(6).get("tValue"), "只检查记录（码 9）校准后斜率推导为前值并标注未修改");
+        assertEquals("-", tail.get(2).get("tValue"), "检查及校准记录（码 0）校准后 null 维持占位横杠");
+        assertEquals("1.02（未修改）", tail.get(6).get("tValue"), "只检查记录（码 9）校准后斜率推导为前值并标注未修改");
         assertEquals("0.4（未修改）", tail.get(7).get("tValue"), "只检查记录（码 9）校准后截距推导为前值并标注未修改");
     }
 
@@ -682,6 +691,7 @@ class GenZeroAndSpanReportTest {
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(true);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("零点检查合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");
@@ -719,6 +729,7 @@ class GenZeroAndSpanReportTest {
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(true);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("跨度检查合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");
@@ -899,6 +910,7 @@ class GenZeroAndSpanReportTest {
                 + "\"deviceValue\":" + deviceValue + ","
                 + "\"isPass\":true"
                 + "}");
+        record.setIsPass(true);
         return record;
     }
 
@@ -913,6 +925,7 @@ class GenZeroAndSpanReportTest {
                 + "\"isPass\":" + pass + ","
                 + "\"qcPhaseTimelines\":[{\"phaseCode\":\"calibration\",\"endTimeMillis\":1736470800000}]"
                 + "}");
+        record.setIsPass(pass);
         return record;
     }
 
@@ -1006,8 +1019,9 @@ class GenZeroAndSpanReportTest {
     /** 超时取值的零点：配置等待 t 落 params 留痕，轨迹实际耗时 elapsed 单独落（两者语义不同）。 */
     private QcmRecord zeroTimedOut(String deviceValue, String minute, int waitSeconds, long elapsedSeconds) {
         QcmRecord record = createZeroCheckRecord("1");
+        // 等待秒数覆盖的列源=受理定格快照 durationOverrides（与执行留痕同值）
+        record.setRecordSnapshot("{\"durationOverrides\":{\"stableMaxWaitSeconds\":" + waitSeconds + "}}");
         record.setExecutionLog("{"
-                + "\"params\":{\"stableMaxWaitSeconds\":" + waitSeconds + "},"
                 + "\"result\":{"
                 + "\"stdValue\":0.0,"
                 + "\"deviceValue\":" + deviceValue + ","
@@ -1021,11 +1035,12 @@ class GenZeroAndSpanReportTest {
     }
 
     /** 复测段超时的零点：已做自动校准（calibration 相位完成），主段 STABLE、复测轨迹 TIMEOUT（elapsed 302），
-     *  复测等待覆盖值 250 单落 params（≠默认 300），复测取值分钟 00:26Z。 */
+     *  复测等待覆盖值 250 单落受理定格快照（≠默认 300），复测取值分钟 00:26Z。 */
     private QcmRecord zeroVerificationTimedOut() {
         QcmRecord record = createZeroCheckRecord("1");
+        // 等待秒数覆盖的列源=受理定格快照 durationOverrides（与执行留痕同值）
+        record.setRecordSnapshot("{\"durationOverrides\":{\"verificationMaxWaitSeconds\":250}}");
         record.setExecutionLog("{"
-                + "\"params\":{\"verificationMaxWaitSeconds\":250},"
                 + "\"result\":{"
                 + "\"stdValue\":0.0,"
                 + "\"deviceValue\":0.35,"

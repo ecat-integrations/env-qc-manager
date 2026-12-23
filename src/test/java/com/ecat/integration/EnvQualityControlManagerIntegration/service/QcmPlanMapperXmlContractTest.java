@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +24,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QcmPlanMapperXmlContractTest {
 
     private static final Path XML = Paths.get("src/main/resources/mapper/quality_control/QcmPlanMapper.xml");
+
+    /**
+     * 仪器筛选算子静态契约：instruments 是 jsonb 列，PG 无 {@code jsonb ~~ text} 算子——文本 like
+     * 过滤真库即 42883（REST plan/list 与 SDK queryPlansByFilter(instrument=…) 全炸）；必须用
+     * {@code @>} 数组成员包含。真库可执行性由 QcmPlanMapperJsonbRealDbTest 锁（opt-in），本断言
+     * 默认跑锁 XML 本身不回退。
+     */
+    @Test
+    void selectList_instrumentFilter_usesJsonbContainsOperator() throws Exception {
+        String xml = new String(Files.readAllBytes(XML), StandardCharsets.UTF_8);
+        String selectList = section(xml, "<select id=\"selectList\"", "</select>");
+        assertTrue(selectList.contains("instruments @> cast(concat('[\"', #{instrument}, '\"]') as jsonb)"),
+                "instrument 过滤必须用 jsonb @> 成员包含算子（jsonb 无 like 算子，真库 42883）");
+        assertFalse(selectList.contains("instruments like"),
+                "instruments 不得用文本 like 过滤（jsonb ~~ text 算子不存在，真库即炸）");
+    }
 
     @Test
     void updateAll_zeroResponseManualPpb_isUnconditionalSet() throws Exception {

@@ -39,7 +39,7 @@
             </el-table-column>
             <el-table-column label="状态" min-width="110" align="center">
               <template #default="scope">
-                <span v-if="!scope.row.statuses || !scope.row.statuses.length" class="qc-status-muted">—</span>
+                <span v-if="!scope.row.statuses || !scope.row.statuses.length" class="qc-status-muted">-</span>
                 <span v-else-if="isNormalStatuses(scope.row.statuses)" class="qc-status-ok">数据有效</span>
                 <template v-else>
                   <el-tag v-for="s in nonNormalStatuses(scope.row.statuses)" :key="s" size="small"
@@ -64,7 +64,7 @@
             </el-table-column>
             <el-table-column label="状态" min-width="110" align="center">
               <template #default="scope">
-                <span v-if="!scope.row.statuses || !scope.row.statuses.length" class="qc-status-muted">—</span>
+                <span v-if="!scope.row.statuses || !scope.row.statuses.length" class="qc-status-muted">-</span>
                 <span v-else-if="isNormalStatuses(scope.row.statuses)" class="qc-status-ok">数据有效</span>
                 <template v-else>
                   <el-tag v-for="s in nonNormalStatuses(scope.row.statuses)" :key="s" size="small"
@@ -303,10 +303,10 @@ const mode = computed(() => {
 const analyzerDisplayText = computed(() => {
   const a = analyzer.value;
   if (!a) {
-    return '—';
+    return '-';
   }
   // 优先物理设备名；执行中未冻结时按 uniqueId 本地映射中文名；映射缺失回 uniqueId 原文（不猜）
-  return a.name || props.row?.instrumentName || ANALYZER_NAME_BY_UID[a.uniqueId] || a.uniqueId || '—';
+  return a.name || props.row?.instrumentName || ANALYZER_NAME_BY_UID[a.uniqueId] || a.uniqueId || '-';
 });
 
 const markLineText = computed(() => {
@@ -810,7 +810,7 @@ function decorateReplayCells(columns, rows) {
   };
 }
 
-/** 单 cell 装饰：空/缺值 display=null、num=null（下游落 '—'/跳点）；cell 缺席原样透传 */
+/** 单 cell 装饰：空/缺值 display=null、num=null（下游落 '-'/跳点）；cell 缺席原样透传 */
 function decorateReplayCell(cell, isConc, decimals, mode) {
   if (cell == null) {
     return cell;
@@ -866,7 +866,7 @@ const replayChartSeries = computed(() => {
 /** 属性值带单位：契约 value 为 number|null（工程值），单位已是短显示名（ppb/L/min…） */
 function formatAttrValue(r) {
   if (r.value === null || r.value === undefined || r.value === '') {
-    return '—';
+    return '-';
   }
   return r.unit ? `${r.value} ${r.unit}` : String(r.value);
 }
@@ -897,7 +897,7 @@ function liveStatusTagType(name) {
 
 function formatMillis(ms) {
   if (typeof ms !== 'number' || Number.isNaN(ms)) {
-    return '—';
+    return '-';
   }
   const d = new Date(ms);
   const pad = (n) => String(n).padStart(2, '0');
@@ -907,18 +907,18 @@ function formatMillis(ms) {
 /** ADM 桶时刻（ISO UTC 带 Z）→ 浏览器壁钟展示（与 ADM 状态页 formatLocalDateTime 同口径） */
 function formatBucket(bucket) {
   if (!bucket) {
-    return '—';
+    return '-';
   }
   return formatMillis(new Date(bucket).getTime());
 }
 
 /**
- * 回放 cell 值：display=null（含 cell 缺席）→ '—'（该序列该时刻无数据）；表格文本已在
+ * 回放 cell 值：display=null（含 cell 缺席）→ '-'（该序列该时刻无数据）；表格文本已在
  * ADM 响应处理步修约装饰（decorateReplayCells），渲染期只读结果、不碰规则、不抛错。
  */
 function cellValueText(cell) {
   if (cell == null || cell.display == null) {
-    return '—';
+    return '-';
   }
   return cell.display;
 }

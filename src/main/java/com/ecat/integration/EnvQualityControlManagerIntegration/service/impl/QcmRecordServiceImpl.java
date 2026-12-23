@@ -237,9 +237,12 @@ public class QcmRecordServiceImpl implements IQcmRecordService
             "deviceValue", "deviceValues", "stdValue", "stdValues", "resultValue", "checkPassLimit",
             "checkCalibLimit", "verificationValue", "mean", "deviceStdGas", "devicesStdGas",
             "checkData", "standardDeviation")));
-    /** 百分比类指标键（读出按 PERCENT_DECIMALS 1 位）：精密度 RSD / 转换效率 / 平均相对误差。 */
+    /** 百分比类指标键（读出按 PERCENT_DECIMALS 1 位）：精密度 RSD / 平均相对误差。 */
     private static final Set<String> PERCENT_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-            "precision", "efficiency", "relativeError")));
+            "precision", "relativeError")));
+    /** 转换效率键（读出按效率规则 2 位，与报告格/SDK measurement 同源——效率位数与其它百分比指标分档）。 */
+    private static final Set<String> EFFICIENCY_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Collections.singletonList(
+            "efficiency")));
     /** 曲线指标键：斜率 2 位、截距 3 位（与报告机器值同源 QcNumericRules）。 */
     private static final Set<String> SLOPE_METRIC_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "slope", "slopeBefore", "slopeAfter")));
@@ -364,8 +367,9 @@ public class QcmRecordServiceImpl implements IQcmRecordService
         }
     }
 
-    /** 指标键对应读出位数：百分比 1 位、斜率 2 位、截距 3 位、其余（浓度类）按默认浓度位数。 */
+    /** 指标键对应读出位数：转换效率 2 位、百分比 1 位、斜率 2 位、截距 3 位、其余（浓度类）按默认浓度位数。 */
     private static int scaleForMetricKey(String key) {
+        if (EFFICIENCY_METRIC_KEYS.contains(key)) return ReportFormatSupport.EFFICIENCY_DECIMALS;
         if (PERCENT_METRIC_KEYS.contains(key)) return ReportFormatSupport.PERCENT_DECIMALS;
         if (SLOPE_METRIC_KEYS.contains(key)) return rules().metricDecimals(QcMetric.CURVE_SLOPE);
         if (INTERCEPT_METRIC_KEYS.contains(key)) return rules().metricDecimals(QcMetric.CURVE_INTERCEPT);

@@ -115,7 +115,7 @@ public class PlanParamValidator {
     private static final List<String> SCHEDULE_TYPES = Arrays.asList("DAILY", "WEEKLY", "MONTHLY", "ONCE", "INTERVAL");
 
     /** 校准策略值域（03 设计 §3）：与 composer 侧 CalibrationPolicy 契约同词汇；跨仓并行，本仓按字符串闭集校验不引 composer 枚举。 */
-    private static final Set<String> CALIBRATION_POLICIES = new HashSet<>(Arrays.asList(
+    static final Set<String> CALIBRATION_POLICIES = new HashSet<>(Arrays.asList(
             "STANDARD", "CALIBRATE_LOW_DRIFT"));
 
     /** 可设校准策略的质控类型（03 设计 §3）：零点/跨度/多仪器零点；只检查类型在其前被显式拒收，人工核查与其余类型不适用。 */
@@ -124,7 +124,7 @@ public class PlanParamValidator {
             QualityControlTypeEnum.MULTI_ZERO_CHECK.getName()));
 
     /** 同日优先级值域（03 设计 §7.4）：行级三态，计划通用字段不限类型。 */
-    private static final Set<String> SAME_DAY_PRIORITIES = new HashSet<>(Arrays.asList("NONE", "LOW", "HIGH"));
+    static final Set<String> SAME_DAY_PRIORITIES = new HashSet<>(Arrays.asList("NONE", "LOW", "HIGH"));
 
     /** 星期展示名（1=周一..7=周日，摘要文案与校验共用下标语义）。 */
     public static final List<String> WEEKDAY_NAMES = Arrays.asList("周一", "周二", "周三", "周四", "周五", "周六", "周日");

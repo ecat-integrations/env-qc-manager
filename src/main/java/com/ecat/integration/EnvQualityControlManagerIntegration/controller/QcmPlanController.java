@@ -13,6 +13,7 @@ import com.ruoyi.common.core.page.TableDataInfo;
 import com.ruoyi.common.enums.BusinessType;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -72,7 +73,7 @@ public class QcmPlanController extends BaseController {
     @PreAuthorize("@ss.hasPermi('quality_control:plan:add')")
     @Log(title = "质控任务计划", businessType = BusinessType.INSERT)
     @PostMapping
-    public AjaxResult add(@RequestBody PlanSaveDto dto) {
+    public AjaxResult add(@Validated @RequestBody PlanSaveDto dto) {
         try {
             return success(qcmPlanService.save(dto, getUsername()));
         } catch (IllegalArgumentException e) {
@@ -101,7 +102,7 @@ public class QcmPlanController extends BaseController {
     @PreAuthorize("@ss.hasPermi('quality_control:plan:edit')")
     @Log(title = "质控任务计划", businessType = BusinessType.UPDATE)
     @PutMapping
-    public AjaxResult edit(@RequestBody PlanSaveDto dto) {
+    public AjaxResult edit(@Validated @RequestBody PlanSaveDto dto) {
         try {
             return success(qcmPlanService.save(dto, getUsername()));
         } catch (IllegalArgumentException e) {

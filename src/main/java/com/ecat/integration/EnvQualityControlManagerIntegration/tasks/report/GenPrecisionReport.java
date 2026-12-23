@@ -2,11 +2,14 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report;
 
 import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.EcatCore;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.PrecisionMeasurement;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkQuantity;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStability;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkStandardGas;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkTimedQuantity;
 import com.ecat.integration.EnvQualityControlManagerIntegration.domain.QcmRecord;
-import com.ecat.integration.EnvQualityControlManagerIntegration.service.PlanParamValidator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.tasks.ReportGenerator;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ParameterEnum;
-import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlExecutionLogHelper;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.ReportTypeEnum;
 import lombok.Getter;
 
@@ -17,27 +20,25 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendConcUnit;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.appendRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloat;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.convertToFloatListCompressingMinutes;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatFloatListWithConcUnit;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatPpbWithDisplayUnit;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.formatRelativeStandardDeviationPercent;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.loggedParams;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.logListValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteListFromLog;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.minuteOffsetListAligned;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.percentMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedDisplaySeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMachineValues;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.compressedMinuteSeries;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.displayText;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineNum;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineUnit;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.machineUnitPercent;
 import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineList;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.putMachineValue;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.readingTimeoutRemarkLines;
-import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.stdGasMachineValue;
+import static com.ecat.integration.EnvQualityControlManagerIntegration.tasks.report.ReportFormatSupport.seriesTimeoutRemarkLines;
 
 /**
  * GenPrecisionReport
  * <p>生成仪器精密度审核记录表</p>
+ * <p>数据格单一来源（D43/D47）：读数/RSD 全部从装配器产出的 {@link PrecisionMeasurement}
+ * 派生（{@code SdkQuantity.display()} 即报告文本）；读数序列按 R3 哨兵压缩渲染。
+ * 逐轮标气格取轮标气量（判定键 deviceStdGas，装配面已取其为唯一事实源）；
+ * 轮序列无法定格（存量快照与轨迹皆缺/轮数与读数不符）时标气格回落受理定格钢瓶快照、
+ * 读数表为空（存量语义，变化表已列）。</p>
  * @author caohongbo
  * @version 1.0
  */
@@ -47,11 +48,10 @@ public class GenPrecisionReport extends ReportGenerator {
 
     private final QcmRecord qcRecord;
 
-    /** 读数取值分钟（与 deviceValues 逐位对齐，哨兵轮缺位 null）与超时说明行（parseRecordToReport 定格）。 */
-    private List<Instant> responseMinutes = Collections.emptyList();
-    /** 展示 _minute 用的分钟表：与压缩后读数等长逐位对齐（null 读数位连同分钟一起丢弃）；
-     * 超时说明行按源位对齐仍用 responseMinutes，两表各事其主不混用。 */
-    private List<Instant> responseDisplayMinutes = new ArrayList<>();
+    /** measurement（parseRecordToReport 装配定格，constructReportContent 消费）。 */
+    private PrecisionMeasurement measurement;
+
+    /** 超时说明行（parseRecordToReport 定格）。 */
     private List<String> timeoutRemarkLines = Collections.emptyList();
 
     @Getter
@@ -88,43 +88,68 @@ public class GenPrecisionReport extends ReportGenerator {
             applyStandardGasSourceAndNo(report, param, record);
             refreshReportGasSourceAndNoCombined(report);
         }
-        DeviceBase device = param != null ? getDeviceInfo(param) : null;
-        if (device != null) {
-            report.setInstrumentName(device.getName() != null ? device.getName() : "");
-            report.setInstrumentNo(device.getSn() != null ? device.getSn() : "");
-            report.setInstrumentNameAndNo(
-                    (device.getName() != null ? device.getName() : "") + (device.getSn() != null ? device.getSn() : ""));
-            report.setReportName(device.getName() + report.getReportName());
-        } else {
-            report.setInstrumentName("");
-            report.setInstrumentNo("");
-            report.setInstrumentNameAndNo("");
-            report.setReportName(report.getReportName());
-        }
-        String executionLog = record.getExecutionLog();
-        Map<String, Object> executionLogMap = QualityControlExecutionLogHelper.metricsForReport(executionLog);
-        Float precision = convertToFloat(executionLogMap.get("precision"));
-        Float devicesStdGas = convertToFloat(executionLogMap.get("devicesStdGas"));
-        report.setDevicesStdGasFromMetrics(devicesStdGas);
-        // 读数与分钟同步压缩（中间 null 哨兵位连同其分钟一起丢弃），展示 _minute 不错位
-        List<Float> instrumentResponse = convertToFloatListCompressingMinutes("deviceValueMinutes",
-                executionLogMap.get("deviceValues"), executionLogMap.get("deviceValueMinutes"), responseDisplayMinutes);
-        report.setInstrumentResponses(instrumentResponse);
-        // 超时说明行按源位对齐（轨迹含哨兵 null 轮），分钟用未压缩原表；等待秒数取本记录 params 留痕的有效配置值（单组无组名前缀）
-        responseMinutes = minuteListFromLog("deviceValueMinutes", executionLogMap.get("deviceValueMinutes"));
-        timeoutRemarkLines = readingTimeoutRemarkLines("",
-                logListValue("stabilities", executionLogMap.get("stabilities")),
-                responseMinutes,
-                PlanParamValidator.effectiveStableMaxWaitSeconds(loggedParams(executionLog)));
-        report.setRelativeStandardDeviation(precision);
+        String[] instrument = resolveInstrumentNameAndNo(record, param);
+        report.setInstrumentName(instrument[0]);
+        report.setInstrumentNo(instrument[1]);
+        report.setInstrumentNameAndNo(instrument[0] + instrument[1]);
+        report.setReportName(instrument[0] + report.getReportName());
 
-        String cylinderConc = param != null ? resolveReportStdGasConcentration(record) : "";
-        report.setGasConcentration(cylinderConc);
+        // 受理定格钢瓶快照（SDK 头字段同一装配）
+        SdkStandardGas stdGas = standardGasOfFirst(record);
+        SdkQuantity gasConc = stdGas != null ? stdGas.getConcentration() : null;
+        report.setGasConcentration(displayText(gasConc));
+        report.setGasConcentrationNum(machineNum(gasConc));
+        report.setGasConcentrationUnit(gasConc != null ? gasConc.getUnitName() : null);
 
-        boolean pass = QualityControlExecutionLogHelper.readBoolean(executionLogMap, "isPass");
+        measurement = (PrecisionMeasurement) measurementOf(record);
+        timeoutRemarkLines = seriesTimeoutRemarkLines(record, "", roundStabilities(), sourceMinutes());
+
+        boolean pass = Boolean.TRUE.equals(record.getIsPass());
         report.setCalibrationResult(pass ? "合格" : "不合格");
 
         return report;
+    }
+
+    /**
+     * 轮读数拍平（轮序即读数序，composer 每轮恰一条）；轮数不可定（rounds 为 null）时渲染
+     * 结构的平铺读数面（L2「内容不丢」兜底在报告面兑现，无轮结构如实无轮）。
+     */
+    private List<SdkTimedQuantity> roundReadings() {
+        if (measurement == null) {
+            return new ArrayList<>();
+        }
+        if (measurement.getRounds() == null || measurement.getRounds().isEmpty()) {
+            return measurement.getReadings() != null
+                    ? new ArrayList<>(measurement.getReadings()) : new ArrayList<>();
+        }
+        List<SdkTimedQuantity> out = new ArrayList<>();
+        for (PrecisionMeasurement.Round round : measurement.getRounds()) {
+            if (round != null && round.getReadings() != null) {
+                out.addAll(round.getReadings());
+            }
+        }
+        return out;
+    }
+
+    /** 逐轮稳定度面（超时说明行判据，与读数同源同位）。 */
+    private List<SdkStability> roundStabilities() {
+        List<SdkStability> out = new ArrayList<>();
+        if (measurement == null || measurement.getRounds() == null) {
+            return out;
+        }
+        for (PrecisionMeasurement.Round round : measurement.getRounds()) {
+            out.add(round != null ? round.getStability() : null);
+        }
+        return out;
+    }
+
+    /** 读数源位分钟表（含哨兵位）：超时说明行按源位对齐轨迹，与压缩展示面各事其主。 */
+    private List<Instant> sourceMinutes() {
+        List<Instant> out = new ArrayList<>();
+        for (SdkTimedQuantity reading : roundReadings()) {
+            out.add(reading != null ? reading.getMinute() : null);
+        }
+        return out;
     }
 
     /**
@@ -148,33 +173,39 @@ public class GenPrecisionReport extends ReportGenerator {
         instrumentInfo.put("gas_source_and_no", report.getGasSourceAndNo());
         instrumentInfo.put("gas_source", report.getGasSource());
         instrumentInfo.put("gas_no", report.getGasNo());
-        instrumentInfo.put("gas_concentration", appendConcUnit(report.getGasConcentration(), report.getGasType()));
-        putMachineValue(instrumentInfo, "gas_concentration", stdGasMachineValue(report.getGasType(), qcRecord));
-        boolean pass = qcRecord != null && QualityControlExecutionLogHelper.readIsPass(qcRecord.getExecutionLog());
+        instrumentInfo.put("gas_concentration", report.getGasConcentration());
+        instrumentInfo.put("gas_concentration_num", report.getGasConcentrationNum());
+        instrumentInfo.put("gas_concentration_unit", report.getGasConcentrationUnit());
+        boolean pass = qcRecord != null && Boolean.TRUE.equals(qcRecord.getIsPass());
         instrumentInfo.put("qc_stamp", pass ? "pass" : "fail");
         reportContent.put("instrument_info", instrumentInfo);
 
         String gasCode = report.getGasType();
-        List<Float> resp = report.getInstrumentResponses();
+        List<SdkTimedQuantity> readings = roundReadings();
+        List<String> resp = compressedDisplaySeries(readings);
+        // 标气格：逐轮标气量（每轮同一标气，取首轮；判定键唯一事实源在装配面）；
+        // 轮序列缺失时回落受理定格钢瓶快照（存量语义，注释保留）
+        SdkQuantity roundStdGas = firstRoundStandardConcentration();
+        SdkQuantity perCell = roundStdGas != null ? roundStdGas : headerStandardGasQuantity();
         List<String> concCells = new ArrayList<>();
-        if (resp != null) {
-            for (int i = 0; i < resp.size(); i++) {
-                if (report.getDevicesStdGasFromMetrics() != null) {
-                    concCells.add(formatPpbWithDisplayUnit(report.getDevicesStdGasFromMetrics(), gasCode));
-                } else {
-                    concCells.add(appendConcUnit(report.getGasConcentration(), gasCode));
-                }
-            }
+        for (int i = 0; i < resp.size(); i++) {
+            concCells.add(displayText(perCell));
         }
         reportContent.put("gas_concentrations_input", concCells);
-        putMachineList(reportContent, "gas_concentrations_input", concMachineCells(gasCode));
-        reportContent.put("instrument_responses", formatFloatListWithConcUnit(resp, gasCode));
-        putMachineList(reportContent, "instrument_responses", readingMachineCells(resp, gasCode));
+        List<ReportValue> concMachine = new ArrayList<>();
+        for (int i = 0; i < resp.size(); i++) {
+            concMachine.add(perCell != null && perCell.getValue() != null ? ReportValue.of(perCell)
+                    : ReportValue.empty(ReportFormatSupport.reportConcUnitKey(gasCode)));
+        }
+        putMachineList(reportContent, "gas_concentrations_input", concMachine);
+        reportContent.put("instrument_responses", resp);
+        putMachineList(reportContent, "instrument_responses", compressedMachineValues(readings));
         // 读数取值分钟键：与展示/_num 列表逐位等长（无补空），无分钟位补 null
-        reportContent.put("instrument_responses_minute",
-                minuteOffsetListAligned(responseDisplayMinutes, resp != null ? resp.size() : 0));
-        reportContent.put("relative_standard_deviation", formatRelativeStandardDeviationPercent(report.getRelativeStandardDeviation()));
-        putMachineValue(reportContent, "relative_standard_deviation", percentMachineValue(report.getRelativeStandardDeviation()));
+        reportContent.put("instrument_responses_minute", compressedMinuteSeries(readings));
+        SdkQuantity rsd = measurement != null ? measurement.getRsd() : null;
+        reportContent.put("relative_standard_deviation", displayText(rsd));
+        reportContent.put("relative_standard_deviation_num", machineNum(rsd));
+        reportContent.put("relative_standard_deviation_unit", machineUnitPercent(rsd));
         reportContent.put("audit_result", report.getCalibrationResult());
         // 备注只在末尾追加超时取值说明行，既有内容原样保留
         reportContent.put("remark", appendRemarkLines(report.getReportNote(), timeoutRemarkLines));
@@ -184,35 +215,18 @@ public class GenPrecisionReport extends ReportGenerator {
         return reportContent;
     }
 
-    /**
-     * 标气格机器值列表：与展示格逐一对应、6 格同源——设备标气浓度走
-     * {@code ReportValue.reading}（气体展示单位，与展示串单位词一致）；档案浓度走受理定格对
-     * （单位键取展示串所用单位词）。resp 为 null 时为空列表（整表空 → _num/_unit 皆 []）。
-     */
-    private List<ReportValue> concMachineCells(String gasCode) {
-        List<ReportValue> machine = new ArrayList<>();
-        List<Float> resp = report.getInstrumentResponses();
-        if (resp == null) {
-            return machine;
+    /** 首轮标气量（每轮同一标气，取首轮承载；轮缺失如实 null）。 */
+    private SdkQuantity firstRoundStandardConcentration() {
+        if (measurement == null || measurement.getRounds() == null || measurement.getRounds().isEmpty()) {
+            return null;
         }
-        ReportValue perCell = report.getDevicesStdGasFromMetrics() != null
-                ? ReportValue.reading(report.getDevicesStdGasFromMetrics(), gasCode)
-                : stdGasMachineValue(gasCode, qcRecord);
-        for (int i = 0; i < resp.size(); i++) {
-            machine.add(perCell);
-        }
-        return machine;
+        PrecisionMeasurement.Round first = measurement.getRounds().get(0);
+        return first != null ? first.getStandardConcentration() : null;
     }
 
-    /** 响应值机器值列表：逐值走 {@code ReportValue.reading}，与展示串同源同修约；null 入参为空列表。 */
-    private static List<ReportValue> readingMachineCells(List<Float> resp, String gasCode) {
-        List<ReportValue> machine = new ArrayList<>();
-        if (resp == null) {
-            return machine;
-        }
-        for (Float v : resp) {
-            machine.add(ReportValue.reading(v, gasCode));
-        }
-        return machine;
+    /** 受理定格钢瓶快照量（标气格回落面）。 */
+    private SdkQuantity headerStandardGasQuantity() {
+        SdkStandardGas stdGas = standardGasOfFirst(qcRecord);
+        return stdGas != null ? stdGas.getConcentration() : null;
     }
 }

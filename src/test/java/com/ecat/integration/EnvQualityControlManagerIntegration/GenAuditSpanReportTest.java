@@ -98,23 +98,23 @@ class GenAuditSpanReportTest {
         Map<String, Object> c = reports.get(0).getReportData();
         Map<String, Object> info = (Map<String, Object>) c.get("instrument_info");
         assertEquals("40 ppm", info.get("gas_concentration"));
-        assertEquals(new BigDecimal("40.00"), info.get("gas_concentration_num"));        // 档案对 concentration()：SO₂ 口径 2 位，40→40.00
+        assertEquals(new BigDecimal("40"), info.get("gas_concentration_num"));          // 受理定格档案量落库原值直取（不再二次修约）
         assertEquals("ppm", info.get("gas_concentration_unit"));
-        assertEquals("50ppm", c.get("full_span"));
+        assertEquals("50 ppm", c.get("full_span"));   // 满量程展示常量与 display() 同一「值+空格+单位」口径
         assertEquals(new BigDecimal("50.00"), c.get("full_span_num"));  // CO 满量程常量经 concentration()=默认浓度位数 2 位，与 SO2 侧 500.00 同规则
         assertEquals("ppm", c.get("full_span_unit"));
         List<Map<String, Object>> pts = (List<Map<String, Object>>) c.get("calibration_points");
         assertEquals(1, pts.size());
         assertEquals("40 ppm", pts.get(0).get("check_concentration"));
-        assertEquals(new BigDecimal("40.00"), pts.get(0).get("check_concentration_num"));         // 设定值 concentration()：2 位，40→40.00
+        assertEquals(new BigDecimal("40.000"), pts.get(0).get("check_concentration_num"));        // 设定值 CO ppm 3 位（量工厂）
         assertEquals("ppm", pts.get(0).get("check_concentration_unit"));
         assertEquals("40 ppm", pts.get(0).get("standard_concentration"));
-        assertEquals(new BigDecimal("40.00"), pts.get(0).get("standard_concentration_num"));      // 设定值 concentration()：2 位，40→40.00
+        assertEquals(new BigDecimal("40.000"), pts.get(0).get("standard_concentration_num"));     // 设定值 CO ppm 3 位（量工厂）
         assertEquals("ppm", pts.get(0).get("standard_concentration_unit"), "设定浓度单位词随 CO 展示口径 ppm");
         assertEquals("40 ppm", pts.get(0).get("check_data"));
         assertEquals(new BigDecimal("40.000"), pts.get(0).get("check_data_num"));
         assertEquals("ppm", pts.get(0).get("check_data_unit"));
-        assertEquals("", c.get("span_drift_result"));
+        assertEquals("-", c.get("span_drift_result"));
         assertNull(c.get("span_drift_result_num"));
         assertNull(c.get("span_drift_result_unit"));
     }

@@ -130,7 +130,7 @@ class SdkVocabularyTranslationTest {
         SdkStopReply stopReply = sdk.stop(SdkStopRequest.builder().batchId("batch-v")
                 .operator(SdkOperator.builder().sourceType(SdkOperatorSource.SDK_LOCAL).name("lims-system").build())
                 .build());
-        SdkExecutionResult result = sdk.getExecutionResult(31L);
+        SdkExecutionResult<?> result = sdk.getExecutionResult(31L);
         SdkRecordDetail detail = sdk.getRecordDetail(31L);
 
         assertEquals(Collections.singletonList(SdkInstrument.SO2), running.get(0).getInstruments());
@@ -355,9 +355,11 @@ class SdkVocabularyTranslationTest {
         when(keyParamMapper.selectByRecordId(51L)).thenReturn(Collections.emptyList());
         when(pointMapper.selectByRecordId(51L)).thenReturn(Collections.emptyList());
 
-        SdkExecutionResult result = sdk.getExecutionResult(51L);
+        SdkExecutionResult<?> result = sdk.getExecutionResult(51L);
 
         assertEquals(SdkInstrument.PM2_5, result.getInstrument());
+        // 气种词汇外的存量行（PM 质控）：头字段照常、measurement 如实 null（量契约只覆盖气态词汇）
+        assertNull(result.getMeasurement());
         assertNotNull(ParameterEnum.PM2_5);
         assertEquals("PM2.5", ParameterEnum.PM2_5.getName());
     }

@@ -16,7 +16,7 @@ function withUnit(num, unit) {
 
 /**
  * 标量单元格：obj[key_num] 为数字 → 去尾零 + 空格 + obj[key_unit]；
- * 为 null → 返回后端展示串 obj[key]：占位形态后端已写「—」，设计上留空的格后端写空串；
+ * 为 null → 返回后端展示串 obj[key]：量缺失占位后端已写「-」（展示口径 D 表），列表结构性补空格仍为空串；
  * obj 无 key_num 属性 → 回退展示串 obj[key]（存量报告）。
  */
 export function formatReportValue(obj, key) {

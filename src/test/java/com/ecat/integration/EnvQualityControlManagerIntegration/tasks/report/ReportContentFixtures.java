@@ -124,14 +124,17 @@ final class ReportContentFixtures {
         return new GenMultiCheckReport(mockCore(), record).constructReportContent();
     }
 
-    /** 精密度「全 filled」：设备标气 400 ppb 六轮读数 + 相对标准偏差；档案对同步定格。 */
+    /** 精密度「全 filled」：设备标气 400 ppb 六轮读数 + 相对标准偏差；档案对同步定格（轨迹给轮数对齐面）。 */
     static Map<String, Object> precisionAllFilled() {
         QcmRecord record = singleRecord("3", "1");
+        String stable = "{\"outcome\":\"STABLE\",\"elapsedSeconds\":130,\"bucketsSeen\":26,\"evaluations\":[]}";
         record.setExecutionLog("{"
                 + "\"precision\":0.12345,"
-                + "\"devicesStdGas\":400.0,"
+                + "\"deviceStdGas\":400.0,"
                 + "\"deviceValues\":[400.4,399.6,400.2,399.8,400.1,399.9],"
-                + "\"isPass\":true"
+                + "\"isPass\":true,"
+                + "\"stabilities\":[" + stable + "," + stable + "," + stable + ","
+                + stable + "," + stable + "," + stable + "]"
                 + "}");
         record.setGasConcentration(new BigDecimal("400"));
         record.setGasConcentrationUnit("ppb");

@@ -21,37 +21,6 @@
         </td>
       </tr>
 
-      <!-- 使用NO2标气进行转换效率测试 -->
-      <tr>
-        <th rowspan="4" class="section-header">使用NO₂标气进行转换效率测试</th>
-        <th colspan="3"></th>
-        <th>第一次</th>
-        <th>第二次</th>
-        <th>第三次</th>
-        <th>平均值</th>
-      </tr>
-      <tr>
-        <td colspan="3">氮氧化物分析仪读数</td>
-        <td>{{ getArrayValue('orig_no2_datas', 0) }}</td>
-        <td>{{ getArrayValue('orig_no2_datas', 1) }}</td>
-        <td>{{ getArrayValue('orig_no2_datas', 2) }}</td>
-        <td>{{ formatReportValue(reportData, 'orig_no2_avg') }}</td>
-      </tr>
-      <tr>
-        <td colspan="3">NO₂读数</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-      </tr>
-      <tr>
-        <td colspan="3">转换效率(%)</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-        <td>{{ formatReportValue(reportData, 'no2_efficiency') }}</td>
-      </tr>
-
       <!-- 使用NO标气进行转换效率测试 -->
       <tr>
         <th rowspan="6" class="section-header">使用NO标气进行转换效率测试</th>

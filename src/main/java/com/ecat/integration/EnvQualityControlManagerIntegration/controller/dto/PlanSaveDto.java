@@ -2,12 +2,17 @@ package com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto;
 
 import lombok.Data;
 
+import javax.validation.constraints.NotBlank;
+import javax.validation.constraints.NotEmpty;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 计划创建 / 编辑共用请求体（FR-01-30 全表校验归 {@code PlanParamValidator}，本 DTO 只承载字段）。
+ *
+ * <p>校验分两层：Bean Validation 只做结构性护栏（必填/长度，绑定期即拒，与
+ * {@code RecordStopDto} 同章法），其余值域/类型矩阵仍单点在 Validator（避免两处规则漂移）。</p>
  *
  * <p>id 为空 = 创建（状态机落 ACTIVE，FR-01-15）；非空 = 编辑（限 ACTIVE/PAUSED，FR-01-19）。
  * 时刻字段用 ISO-8601 字符串承载（解析失败由 Validator 逐条报错，不静默修正）。</p>
@@ -20,16 +25,20 @@ public class PlanSaveDto {
     /** 计划 ID；空 = 创建 */
     private Long id;
 
-    /** 计划名称（非空 ≤100） */
+    /** 计划名称（非空；长度上限单点在 PlanParamValidator 校验器） */
+    @NotBlank(message = "计划名称不能为空")
     private String planName;
 
     /** 质控类型 name（QualityControlTypeEnum，如 zero_check） */
+    @NotBlank(message = "质控类型不能为空")
     private String qcType;
 
     /** 仪器代码列表（单仪器类型恒 1 台；multi 预留多台） */
+    @NotEmpty(message = "仪器列表不能为空")
     private List<String> instruments;
 
     /** 调度类型：DAILY / WEEKLY / MONTHLY / ONCE / INTERVAL */
+    @NotBlank(message = "调度类型不能为空")
     private String scheduleType;
 
     /** 时（0-23） */

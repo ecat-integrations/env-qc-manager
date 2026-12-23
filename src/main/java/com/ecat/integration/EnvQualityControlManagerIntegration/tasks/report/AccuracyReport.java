@@ -6,9 +6,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
-import java.util.ArrayList;
 
-import java.util.List;
 import java.util.Map;
 import java.time.LocalDate;
 
@@ -32,43 +30,19 @@ public class AccuracyReport extends QcmReport {
     private Map<String, Object> reportData = new HashMap<>();
     // 报表内容，用于数据库存储
     private String reportContent = "";
-    // 审核日期
-    private LocalDate reportDate;
     // 设备名称及编号
     private String instrumentNameAndNo = "";
     // 标气来源及编号
-    private String gasSourceAndNo = this.getGasType() + " " + this.getInstrumentNo();
-    // 标气浓度
+    private String gasSourceAndNo = "";
+    // 受理定格标气浓度（值+单位齐才显）
     private String gasConcentration = "";
-    // 通入仪器的标气浓度
-    private List<Float> gasConcentrationsInput = new ArrayList<>(6);
-    // 仪器响应值
-    private List<Float> instrumentResponses = new ArrayList<>(6);
-    // 仪器平均相对误差
-    /**
-     * @deprecated 机器值见同名 averageRelativeErrorNum/averageRelativeErrorUnit 字段与报告
-     * JSON 的 average_relative_error_num/average_relative_error_unit；移除前提=前端与各推送均已切换到机器值
-     */
-    @Deprecated
-    private String averageRelativeError = "";
-    // 仪器平均相对误差机器值（统一 3 位 HALF_EVEN 修约）
-    private BigDecimal averageRelativeErrorNum;
-    // 仪器平均相对误差单位键（恒 %）
-    private String averageRelativeErrorUnit;
-    // 多点校准曲线
+    // 标气浓度机器值（受理定格档案对，落库原值）
+    private BigDecimal gasConcentrationNum;
+    // 标气浓度单位键（档案原单位）
+    private String gasConcentrationUnit;
+    // 拟合公式展示（固定文案）
     private String formula = "";
-    // 斜率
-    private String a = "";
-    // 截距
-    private String b = "";
-    // 相关系数
-    private String r = "";
     // 校准结果
     private String calibrationResult = "";
-    // 备注
-    private String reportNote = "";
-    // 填表人
-    private String filer = "";
-    // 复核人
-    private String reviewer = "";
+
 }

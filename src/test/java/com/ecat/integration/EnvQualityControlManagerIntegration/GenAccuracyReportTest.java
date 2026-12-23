@@ -270,16 +270,16 @@ class GenAccuracyReportTest {
         Map<String, Object> reportData = report.getReportData();
         
         @SuppressWarnings("unchecked")
-        Map<String, String> calibrationCurve = (Map<String, String>) reportData.get("calibration_curve");
+        Map<String, Object> calibrationCurve = (Map<String, Object>) reportData.get("calibration_curve");
         assertNotNull(calibrationCurve);
         assertEquals("Y = aX + b", calibrationCurve.get("formula"));
         
-        // 验证斜率接近1
-        float slope = Float.parseFloat(calibrationCurve.get("a"));
+        // 验证斜率接近1（量格 display() 已带单位符号，数值断言走机器键）
+        float slope = ((BigDecimal) calibrationCurve.get("a_num")).floatValue();
         assertTrue(slope > 0.95f && slope < 1.05f, "斜率应接近1");
         
         // 验证相关系数接近1
-        float correlation = Float.parseFloat(calibrationCurve.get("r"));
+        float correlation = ((BigDecimal) calibrationCurve.get("r_num")).floatValue();
         assertTrue(correlation > 0.995f, "相关系数应大于0.995");
     }
 
@@ -310,9 +310,9 @@ class GenAccuracyReportTest {
         assertEquals("39.78 ppm", instrumentResponses.get(2));
 
         @SuppressWarnings("unchecked")
-        Map<String, String> calibrationCurve = (Map<String, String>) reportData.get("calibration_curve");
-        assertEquals("1.5", calibrationCurve.get("b"));
-        assertEquals("0.992", calibrationCurve.get("a"));
+        Map<String, Object> calibrationCurve = (Map<String, Object>) reportData.get("calibration_curve");
+        assertEquals("1500", calibrationCurve.get("b"));   // 截距量裸值（A 表系数不带单位）：曲线拟合截距 ppb 3 位原值直显（CO 不再做 ÷1000 展示换算，变化表）
+        assertEquals("0.99", calibrationCurve.get("a"));
     }
 
     @Test
@@ -459,9 +459,10 @@ class GenAccuracyReportTest {
         Map<String, Object> curve = (Map<String, Object>) c.get("calibration_curve");
         assertEquals(new BigDecimal("0.99"), curve.get("a_num"));                       // 斜率 2 位：0.992→0.99
         assertEquals(new BigDecimal("1.500"), curve.get("b_num"));
-        assertEquals("ppb", curve.get("b_unit"));
+        // 曲线 a/b/r 裸值口径（A 表系数不带单位）：三格均不配单位键，机器值键 _num 不变
         assertEquals(new BigDecimal("0.998"), curve.get("r_num"));                      // 0.9985 平局取偶（前一位 8 为偶，不进位）
         assertFalse(curve.containsKey("a_unit"), "斜率无量纲不配单位键");
+        assertFalse(curve.containsKey("b_unit"), "截距按分析仪口径裸显不配单位键");
         assertFalse(curve.containsKey("r_unit"), "相关系数无量纲不配单位键");
     }
 
@@ -504,6 +505,7 @@ class GenAccuracyReportTest {
                 + "}";
         
         record.setExecutionLog(executionLog);
+        record.setIsPass(isPass);   // 判定结论同源读面=冻结列（D47 三源一致锁），log JSON 同键仅留痕
         record.setResultEvaluation("准确度审核合格");
         record.setCreatedBy("admin");
         record.setUpdatedBy("admin");

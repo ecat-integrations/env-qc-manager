@@ -22,10 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 报告机器值三键一致性机检（AC2-01/AC2-02 的 L1 守卫）：
  * 对六类报告真实生成的 report_content 逐键核对「数值+单位展示串 ⇔ _num/_unit 兄弟键」——
  * 数字部分与 _num 数值相等、单位词与 _unit 相等、列表三键等长且逐位「展示空 ⇔ _num null」；
- * 另按清单硬断言多点/准确度曲线键 a_num/b_num/b_unit/r_num 在位。命中数下限断言防空跑，
+ * 展示口径 A/D 表（2026-12-24）增两形态：曲线 a/b/r 裸值格（纯数字无单位词，与 _num 比数）
+ * 与空值占位半角 {@code -}（视同空格，占位 ⇔ _num null）。
+ * 另按清单硬断言多点/准确度曲线键 a_num/b_num/r_num 在位。命中数下限断言防空跑，
  * 四连负向自检证明检查器有牙（删键/改值/清空/档案单位改动都能红）。
  * <p>约定口径：人工核查的跨度漂移无源恒空（composer 人工核查链路不产出漂移，无漂移源可算），
- * 机检按「展示串空 → _num null」放行且计入命中，不判违例；量值传递报告无数值键，零命中对照。</p>
+ * 机检按「展示占位 → _num null」放行且计入命中，不判违例；量值传递报告无数值键，零命中对照。</p>
  *
  * @author coffee
  */
@@ -37,6 +39,12 @@ class ReportContentMachineValueConformanceTest {
     /** 同一形态加捕获组（数字段/单位段）——与 VALUE_WITH_UNIT 语义一致，仅供拆分展示串，须同改。 */
     private static final Pattern DISPLAY_SPLIT = Pattern.compile("^(-?\\d+(?:\\.\\d+)?)\\s*([^\\d\\s]+)$");
 
+    /** 系数类裸值格（A 表：斜率/截距/相关系数不带单位）：纯数字串，与 _num 比数、不比单位。 */
+    private static final Pattern DISPLAY_BARE = Pattern.compile("^-?\\d+(\\.\\d+)?$");
+
+    /** 空值占位（D 表统一半角横杠）：视同空展示位，核对 _num 为 null。 */
+    private static final Pattern DISPLAY_PLACEHOLDER = Pattern.compile("-");
+
     /**
      * 文本键白名单：纯文本/结构性键不参与匹配（形态随内容而异，非规则化「数值+单位」字段）；
      * {@code key_parameters} 是自有 name/value/unit 结构，整支跳过。
@@ -46,8 +54,8 @@ class ReportContentMachineValueConformanceTest {
             "calibration_result", "audit_result", "result_evaluation", "remark",
             "qc_stamp", "filer", "reviewer", "key_parameters"));
 
-    /** 多点/准确度曲线的无量纲系数清单：内容里出现 calibration_curve 即按此清单硬断言键在位。 */
-    private static final List<String> CURVE_CHECK_KEYS = Arrays.asList("a_num", "b_num", "b_unit", "r_num");
+    /** 多点/准确度曲线的机器键清单：内容里出现 calibration_curve 即按此清单硬断言键在位（裸值口径下 a/b/r 均不配单位键）。 */
+    private static final List<String> CURVE_CHECK_KEYS = Arrays.asList("a_num", "b_num", "r_num");
 
     /** 检查器唯一入口：返回违例清单（空 = 该报告内容通过机检）。 */
     static List<String> violations(Map<String, Object> content) {
@@ -94,19 +102,30 @@ class ReportContentMachineValueConformanceTest {
             }
         }
 
-        /** 标量键：展示串命中「数值+单位」→ 核对 _num 数值与 _unit 单位词；展示串空且有 _num 兄弟 → 核对 _num 为 null。 */
+        /** 标量键：展示串命中「数值+单位」→ 核对 _num 数值与 _unit 单位词；裸值格（系数类，无单位词）
+         * → 核对 _num 数值；占位横杠/空串且有 _num 兄弟 → 核对 _num 为 null。 */
         private void scalar(String key, String display, Map<?, ?> owner) {
             Matcher split = DISPLAY_SPLIT.matcher(display);
             if (split.matches()) {
                 machineNumber(key + "_num", new BigDecimal(split.group(1)), owner);
-                machineUnit(key + "_unit", split.group(2), owner);
+                if (owner.containsKey(key + "_unit")) {
+                    machineUnit(key + "_unit", split.group(2), owner);
+                }
                 hits++;
-            } else if (display.trim().isEmpty()) {
+            } else if (DISPLAY_BARE.matcher(display).matches() && owner.containsKey(key + "_num")) {
+                machineNumber(key + "_num", new BigDecimal(display), owner);
+                hits++;
+            } else if (isDisplayEmpty(display)) {
                 if (owner.containsKey(key + "_num") && owner.get(key + "_num") != null) {
-                    violations.add(key + "_num: 展示串空但机器值非 null（" + owner.get(key + "_num") + "）");
+                    violations.add(key + "_num: 展示占位但机器值非 null（" + owner.get(key + "_num") + "）");
                 }
                 hits++;
             }
+        }
+
+        /** 空展示位判定：空串或统一占位横杠（D 表）视同空。 */
+        private static boolean isDisplayEmpty(String cell) {
+            return cell == null || cell.trim().isEmpty() || DISPLAY_PLACEHOLDER.matcher(cell.trim()).matches();
         }
 
         /** 列表键：元素为 Map 属结构容器（下钻即返回）；字符串列表按数值列表核对三键等长与逐位对应。 */
@@ -146,10 +165,10 @@ class ReportContentMachineValueConformanceTest {
             }
             for (int i = 0; i < display.size(); i++) {
                 String cell = display.get(i) instanceof String ? (String) display.get(i) : null;
-                boolean displayEmpty = cell == null || cell.trim().isEmpty();
+                boolean displayEmpty = isDisplayEmpty(cell);
                 Object num = nums.get(i);
                 if (displayEmpty != (num == null)) {
-                    violations.add(key + "[" + i + "]: 展示串空 ⇔ _num 为 null 不成立");
+                    violations.add(key + "[" + i + "]: 展示占位 ⇔ _num 为 null 不成立");
                     continue;
                 }
                 if (!displayEmpty) {
@@ -255,8 +274,7 @@ class ReportContentMachineValueConformanceTest {
         assertNoViolations("multi", ReportContentFixtures.multiAllFilled(), 6);
         assertNoViolations("precision", ReportContentFixtures.precisionAllFilled(), 4);
         assertNoViolations("accuracy", ReportContentFixtures.accuracyAllFilled(), 7);
-        // conversion 实际命中高于键位表行数：no_concentration/no2_concentration 同源同值各计一键，
-        // NO₂ 恒空键按「展示空 ⇔ _num null」放行计入（13 ≥ 10）
+        // conversion 命中：no_concentration/no2_concentration 同源同值各计一键 + 四读数列表 + 四均值 + 效率（≥ 10）
         assertNoViolations("conversion", ReportContentFixtures.conversionAllFilled(), 10);
         assertNoViolations("audit_span", ReportContentFixtures.auditSpanAllFilled(), 6);
         assertTrue(violations(ReportContentFixtures.transferAndTrace()).isEmpty(), "量值传递报告无数值键");
@@ -309,17 +327,16 @@ class ReportContentMachineValueConformanceTest {
     }
 
     /**
-     * 档案单位角落：标气档案单位为 µL/L（非 ppb/ppm）时，展示串与机器值必须逐字对应
-     * ——现有读链两侧（appendConcUnit 展示、stdGasMachineValue 机器值）同作「值不换算 + 单位词随展示口径」
-     * 处理，三键一致；若日后任一侧单独改动（例如展示串保留档案原单位），本用例红即提示另一侧同步。
+     * 档案单位角落：标气档案单位为 µL/L（非 ppb/ppm）时，受理定格档案量原值原单位直出
+     * （display() 与 _num/_unit 同源三键一致）；若日后任一侧单独改动，本用例红即提示另一侧同步。
      */
     @Test
     void archiveUnitMicroLitrePerLitre_machineValueMatchesDisplay() {
         Map<String, Object> c = ReportContentFixtures.zeroSpanArchiveUnitMicroLitrePerLitre();
         assertTrue(violations(c).isEmpty(), "µL/L 档案单位下三键应一致：违例 " + violations(c));
         Map<String, Object> info = instrumentInfo(c);
-        assertEquals("400.56 ppb", info.get("gas_concentration"));                  // 档案值 400.5555 → SO₂ 口径 2 位 HALF_EVEN → 400.56
-        assertEquals(new BigDecimal("400.56"), info.get("gas_concentration_num"));  // 与展示串同源
-        assertEquals("ppb", info.get("gas_concentration_unit"));
+        assertEquals("400.556 µL/L", info.get("gas_concentration"));                 // 档案值 400.556 原值直出（不经气种默认单位改写）
+        assertEquals(new BigDecimal("400.556"), info.get("gas_concentration_num"));  // 与展示串同源
+        assertEquals("µL/L", info.get("gas_concentration_unit"));
     }
 }

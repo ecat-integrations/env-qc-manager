@@ -90,6 +90,7 @@ import java.time.DayOfWeek;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -530,29 +531,18 @@ public class QualityControlSdkImpl implements QualityControlSdk {
         return assemble(record, null);
     }
 
+    /**
+     * @deprecated 由 {@link #queryPlansByFilter(SdkPlanFilter)} 的 {@code statuses} 替代：
+     * {@code statusFilter == null} 等价 {@code statuses = {ACTIVE, PAUSED}}，否则等价
+     * {@code statuses = {statusFilter}}。5.2.0 已发版，为既有消费方保留，下个 major 删除。
+     */
     @Override
+    @Deprecated
     public List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter) {
-        boolean filterGiven = statusFilter != null;
-        QcmPlan query = new QcmPlan();
-        if (filterGiven) {
-            query.setStatus(statusFilter.name());
-        }
-        List<QcmPlan> plans = planService.selectList(query);
-        List<SdkPlanSetting> out = new ArrayList<>();
-        if (plans == null) {
-            return out;
-        }
-        for (QcmPlan plan : plans) {
-            // 未给状态过滤时排除 FINISHED（已终结的一次性计划不属「当前设置」）
-            if (!filterGiven && SdkPlanStatus.FINISHED.name().equals(plan.getStatus())) {
-                continue;
-            }
-            SdkPlanSetting setting = toPlanSetting(plan);
-            if (setting != null) {
-                out.add(setting);
-            }
-        }
-        return out;
+        Set<SdkPlanStatus> statuses = statusFilter == null
+                ? EnumSet.of(SdkPlanStatus.ACTIVE, SdkPlanStatus.PAUSED)
+                : EnumSet.of(statusFilter);
+        return queryPlansByFilter(SdkPlanFilter.builder().statuses(statuses).build());
     }
 
     // ===== 计划管理（设计稿 §1.3）：校验单一事实源在 service 保存链（PlanParamValidator），
@@ -607,6 +597,9 @@ public class QualityControlSdkImpl implements QualityControlSdk {
     @Override
     public List<SdkPlanSetting> queryPlansByFilter(SdkPlanFilter filter) {
         QcmPlan query = new QcmPlan();
+        // 状态集合：单元素同时下推 SQL（status = ?）并在内存复核；多元素只在内存里按集合筛——
+        // 列是单值字符串，集合语义由 SDK 保证，不依赖存储层是否如实执行条件
+        Set<String> statusNames = Collections.emptySet();
         if (filter != null) {
             // 词汇换算成存储形态再下查：qcType→snake_case name、instrument→仪器名
             // （qcm_plan.instruments JSON 存 ParameterEnum 名，与 qcm_record.parameter 的
@@ -615,6 +608,16 @@ public class QualityControlSdkImpl implements QualityControlSdk {
             query.setQcType(filter.getQcType() == null ? null : qcTypeName(filter.getQcType()));
             query.setInstrument(filter.getInstrument() == null ? null : instrumentName(filter.getInstrument()));
             query.setEnabled(filter.getEnabled());
+            Set<SdkPlanStatus> statuses = filter.getStatuses();
+            if (statuses != null && !statuses.isEmpty()) {
+                if (statuses.size() == 1) {
+                    query.setStatus(statuses.iterator().next().name());
+                }
+                statusNames = new HashSet<>();
+                for (SdkPlanStatus status : statuses) {
+                    statusNames.add(status.name());
+                }
+            }
         }
         List<QcmPlan> plans = planService.selectList(query);
         List<SdkPlanSetting> out = new ArrayList<>();
@@ -622,6 +625,9 @@ public class QualityControlSdkImpl implements QualityControlSdk {
             return out;
         }
         for (QcmPlan plan : plans) {
+            if (!statusNames.isEmpty() && !statusNames.contains(plan.getStatus())) {
+                continue;
+            }
             SdkPlanSetting setting = toPlanSetting(plan);
             if (setting != null) {
                 out.add(setting);

@@ -112,7 +112,12 @@ public interface QualityControlSdk {
      *
      * @param statusFilter 计划状态过滤（精确）；为 null 时返回全部非 FINISHED 计划
      *                     （ACTIVE+PAUSED——已终结的一次性计划不属「当前设置」）
+     * @deprecated 由 {@link #queryPlansByFilter(SdkPlanFilter)} 的 {@code statuses} 替代：
+     *             {@code queryPlans(null)} → {@code SdkPlanFilter.builder().statuses(EnumSet.of(ACTIVE, PAUSED))}；
+     *             {@code queryPlans(X)} → {@code statuses(EnumSet.of(X))}。本方法 5.2.0 已发版，
+     *             为既有消费方保留（实现已委托新方法），下个 major 删除。
      */
+    @Deprecated
     List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter);
 
     /**

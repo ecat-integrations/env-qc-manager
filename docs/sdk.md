@@ -145,13 +145,16 @@ SdkExecutionResult getExecutionResult(long recordId)     // 单记录强类型�
 - `getExecutionResult` 是 `getRecordDetail` 的强类型升级（判定标量/关键参数快照/采样窗口/阶段时间线同构），外部仅凭 SDK 即可生成报告。
 - **读路径成本口径（5.3.0 起）**：`measurement` 读路径含 `execution_log` JSON 解析（此前「零 JSON 解析」承诺只覆盖判定列/分钟列）；预算单行 ≤2ms、满页 500 行 ≤1s（JSON 解析主导），真栈页查询实测归 e2e 校核。
 
-### 3.6 queryPlans — 计划设置目录
+### 3.6 queryPlans — 计划设置目录（5.2.0 旧方法，已废弃）
 
 ```java
+@Deprecated
 List<SdkPlanSetting> queryPlans(SdkPlanStatus statusFilter)
 ```
 
-「质控任务当前配置」类上报用：返回中性调度/检测项字段，协议字段名映射由调用方负责。`statusFilter`=`SdkPlanStatus`（ACTIVE/PAUSED/FINISHED）精确匹配；**null=默认 ACTIVE+PAUSED**（已终结一次性计划不属于「当前设置」）。个别计划解析失败被跳过不整批失败。
+**由 §3.7 的 `queryPlansByFilter(SdkPlanFilter)` 的 `statuses` 替代**：`queryPlans(null)` ≡ `statuses(EnumSet.of(ACTIVE, PAUSED))`；`queryPlans(X)` ≡ `statuses(EnumSet.of(X))`（实现已委托新方法，行为逐项等价并有锁测试）。5.2.0 已发版，为既有消费方保留，下个 major 删除。
+
+旧语义（保留）：返回中性调度/检测项字段，协议字段名映射由调用方负责。`statusFilter` 精确匹配；**null=默认 ACTIVE+PAUSED**（已终结一次性计划不属于「当前设置」）。个别计划解析失败被跳过不整批失败。
 
 ### 3.7 计划管理 — createPlan / updatePlan / enablePlan / pausePlan / deletePlan / getPlan / queryPlansByFilter / runPlan
 
@@ -207,7 +210,7 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 
 - **runPlan 忙即拒绝**：与页面立即执行同语义。当前无排队能力，排队属另案——不设排队参数，将来引入排队以新增重载的纯增量方式提供。
 - runPlan 受理回执与 `trigger` 同构（batchId/recordIds/triggerRequestId，终态经 `queryExecution` 轮询）；操作者必填（缺失即 `IllegalArgumentException`，不落痕）。
-- queryPlansByFilter(filter) 与 queryPlans(SdkPlanStatus) 并存分工：前者**目录语义**（空条件=全部含 FINISHED，planId/qcType/instrument/enabled 组合过滤），后者「当前设置」语义（null 默认剔除 FINISHED）。两者刻意不构成重载：既有契约允许 `queryPlans(null)`（=默认 ACTIVE+PAUSED），重载会让既有消费方源码级二义。
+- queryPlansByFilter(filter) 是唯一的计划目录查询：**目录语义**（空条件=全部含 FINISHED），planId/qcType/instrument/enabled/**statuses** 组合过滤。`statuses`（`Set<SdkPlanStatus>`，命中任一即返回）覆盖旧 `queryPlans(SdkPlanStatus)` 的两种用法——「当前有效计划」=`{ACTIVE, PAUSED}`；单元素集合同时下推 SQL 并由 SDK 内存复核，多元素只在内存筛（列是单值字符串）。`enabled` 是便捷谓词（true≡`{ACTIVE}`、false≡`{PAUSED, FINISHED}`），与 `statuses` 同给取交集。两者刻意不构成重载：既有契约允许 `queryPlans(null)`，重载会让既有消费方源码级二义。
 
 **旧 → 新 JSON 形态变化表**（计划写载荷与读回的键名变化；e2e N1 期望重定以此为准）：
 
@@ -384,7 +387,7 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 | `SdkRecordDetail` | `instrument`、`qcType`、`triggerSource`、`executionStatusName`（SdkExecutionStatus）、`failureReason`（SdkFailureReason） | 阶段时间线+触发时快照 |
 | `SdkPlanSetting` | `status`（**SdkPlanStatus**）、`qcType`（SdkQcType）、`instruments`（List\<SdkInstrument\>）、`schedule`（**SdkSchedule 五形态之一**，5.3.0 新增）、`params`（**SdkQcParams 八形态之一**，5.3.0 新增） | planName、有效期/触发时刻（planStartTime/planEndTime/nextFireTime/lastFireTime）、审计（createBy/updateBy/createTime/updateTime）、durationOverrides；**5.2.0 扁平字段保留 @Deprecated**（scheduleType/hour/minute/weekdays/monthDays/onceAt/intervalDays/anchorDate → schedule 对应读取点；calibrationPolicy/sameDayPriority/concentrationPpb/flowRateLpm/pointPercents/zeroResponseManualPpb → params；enabled 不废弃=status==ACTIVE），一致性锁测试、下个 major 删 |
 | `SdkPlanRequest` | `qcType`（SdkQcType）、`instruments`（List\<SdkInstrument\>）、`initialStatus`（**SdkPlanStatus**，仅创建：null=ACTIVE、PAUSED=建完即停、FINISHED 拒）、`schedule`（**SdkSchedule 五选一**）、`params`（**SdkQcParams 八选一**，须为 qcType 对应子类） | planId（null=创建/非空=编辑）、planName、planStartTime/planEndTime（Instant）、durationOverrides（Map\<SdkDurationKey,Number\>）；量字段口径与分型表见 §3.7 |
-| `SdkPlanFilter` | `qcType`（SdkQcType）、`instrument`（SdkInstrument） | planId、enabled（Boolean：true=ACTIVE / false=非 ACTIVE / null=不过滤）；空条件=全部 |
+| `SdkPlanFilter` | `qcType`（SdkQcType）、`instrument`（SdkInstrument）、`statuses`（**Set<SdkPlanStatus>**，命中任一；空=不过滤） | planId、enabled（Boolean：true=ACTIVE / false=非 ACTIVE / null=不过滤）；空条件=全部（含 FINISHED） |
 | `SdkResultQuery` | `executionStatus`（SdkExecutionStatus）、`instrument`（SdkInstrument）、`qcType`（SdkQcType 子过滤，限分型子集） | begin/end（Instant）、batchId/triggerRequestId、planId（Long）、page(size, index)（0 基） |
 | `SdkMeasurement` 族 | 7 个 final 形态（ZeroCheck/SpanCheck/MultiPoint/Precision/Accuracy/Conversion/AuditSpan）+ 嵌套 Point/Round/Phase/Check；量积木 `SdkQuantity`（值+单位串+单位符号+位数，`display()` 报告文本）/`SdkTimedQuantity`/`SdkLimit`（值+形状）/`SdkCurveCoefficient`/`SdkStandardGas`/`SdkStability`（三值结局）/`SdkCoefficient` | 哨兵读数 value=null、minute 照给、序列不丢条（§3.9） |
 | `ResultFilter` | `qcType`、`instrument`、`triggerSource` | begin/end/batchId/triggerRequestId |

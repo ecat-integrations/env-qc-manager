@@ -99,6 +99,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1025,6 +1026,45 @@ class QualityControlSdkImplTest {
         assertEquals(5L, result.get(0).getPlanId());
         assertEquals(SdkPlanStatus.FINISHED, result.get(0).getStatus());
         assertFalse(result.get(0).isEnabled());
+    }
+
+    @Test
+    void queryPlans_nullEquivalentToByFilterActivePaused() {
+        // 旧契约 null=ACTIVE+PAUSED（剔 FINISHED）与新 statuses 集合逐项等价；多元素集合不下推 SQL
+        QcmPlan active = plan(1L, "ACTIVE", "DAILY", "{\"hour\":1,\"minute\":0}");
+        QcmPlan paused = plan(2L, "PAUSED", "DAILY", "{\"hour\":2,\"minute\":0}");
+        QcmPlan finished = plan(3L, "FINISHED", "ONCE", "{\"onceAt\":\"2026-01-01T00:00:00Z\"}");
+        when(planService.selectList(any())).thenReturn(Arrays.asList(active, paused, finished));
+
+        List<SdkPlanSetting> legacy = sdk.queryPlans(null);
+        List<SdkPlanSetting> typed = sdk.queryPlansByFilter(SdkPlanFilter.builder()
+                .statuses(EnumSet.of(SdkPlanStatus.ACTIVE, SdkPlanStatus.PAUSED)).build());
+
+        assertEquals(2, legacy.size());
+        assertEquals(legacy, typed);
+        ArgumentCaptor<QcmPlan> captor = ArgumentCaptor.forClass(QcmPlan.class);
+        verify(planService, times(2)).selectList(captor.capture());
+        assertNull(captor.getAllValues().get(0).getStatus(), "多元素集合不下推 SQL，由 SDK 内存筛");
+        assertNull(captor.getAllValues().get(1).getStatus());
+    }
+
+    @Test
+    void queryPlans_singleStatusEquivalentAndPushedToStorage() {
+        QcmPlan paused = plan(7L, "PAUSED", "DAILY", "{\"hour\":3,\"minute\":0}");
+        QcmPlan active = plan(8L, "ACTIVE", "DAILY", "{\"hour\":4,\"minute\":0}");
+        when(planService.selectList(any())).thenReturn(Arrays.asList(paused, active));
+
+        List<SdkPlanSetting> legacy = sdk.queryPlans(SdkPlanStatus.PAUSED);
+        List<SdkPlanSetting> typed = sdk.queryPlansByFilter(SdkPlanFilter.builder()
+                .statuses(EnumSet.of(SdkPlanStatus.PAUSED)).build());
+
+        assertEquals(1, legacy.size());
+        assertEquals(7L, legacy.get(0).getPlanId());
+        assertEquals(legacy, typed);
+        ArgumentCaptor<QcmPlan> captor = ArgumentCaptor.forClass(QcmPlan.class);
+        verify(planService, times(2)).selectList(captor.capture());
+        assertEquals("PAUSED", captor.getAllValues().get(0).getStatus(), "单元素集合下推 SQL status = ?");
+        assertEquals("PAUSED", captor.getAllValues().get(1).getStatus());
     }
 
     @Test

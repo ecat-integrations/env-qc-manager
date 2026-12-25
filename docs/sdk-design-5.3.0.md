@@ -28,9 +28,9 @@
 | `enablePlan(long, SdkOperator)` / `pausePlan(long, SdkOperator)` | 启用/暂停（与 REST `PUT /plan/status/{id}/{enable\|pause}` 同状态机） | 不存在 → IAE；FINISHED 不可启用；同状态 → IAE |
 | `deletePlan(long, SdkOperator)` | 删计划（单条） | 不存在 → IAE |
 | `getPlan(long)` | 详情 | 不存在 → IAE |
-| `queryPlansByFilter(SdkPlanFilter)` | planId/qcType/instrument/enabled 任意组合，空=全部 | — |
+| `queryPlansByFilter(SdkPlanFilter)` | planId/qcType/instrument/enabled/**statuses**(Set<SdkPlanStatus>) 任意组合，空=全部（含 FINISHED）；「当前有效计划」=`statuses={ACTIVE,PAUSED}` | — |
 | `runPlan(long, SdkOperator)` | 立即执行（忙即拒绝，不排队） | 回执 `accepted=false` + `BUSY_CONFLICT` / `EXECUTOR_TYPE_NOT_READY`；FINISHED/不存在 → IAE |
-| `queryPlans(SdkPlanStatus)` | 5.2.0 旧方法，保留 | — |
+| `queryPlans(SdkPlanStatus)` | 5.2.0 旧方法，**`@Deprecated`**：由 `queryPlansByFilter` 的 `statuses` 替代（null≡{ACTIVE,PAUSED}、X≡{X}，实现已委托） | — |
 
 **`SdkPlanRequest`**（写载荷，三段拼装）：固定段 `planId/planName/qcType/instruments/planStartTime/planEndTime/durationOverrides(Map<SdkDurationKey,Number>)/initialStatus` + `schedule`（五选一，各子类只含自己的字段，构造期拦截值域）+ `params`（按质控类型八分型；量字段 `SdkQuantity`，浓度原生单位 CO→ppm 其余 ppb、流量 L/min）。`qcType` 与 `params` 子类不匹配 → IAE（`PlanKind` 闭集锁）。
 

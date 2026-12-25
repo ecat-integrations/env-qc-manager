@@ -95,7 +95,7 @@ class ScheduleSpecsTest {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> ScheduleSpecs.fromConfig("INTERVAL",
                         "{\"hour\":2,\"minute\":45,\"anchorDate\":\"2026-08-21T00:00:00Z\"}", null, null));
-        assertEquals(true, e.getMessage().contains("intervalDays must be 1-31"));
+        assertEquals(true, e.getMessage().contains("intervalDays must be 1-1000"));
     }
 
     @Test
@@ -104,12 +104,12 @@ class ScheduleSpecsTest {
                 () -> ScheduleSpecs.fromConfig("INTERVAL",
                         "{\"intervalDays\":0,\"hour\":2,\"minute\":45,\"anchorDate\":\"2026-08-21T00:00:00Z\"}",
                         null, null));
-        assertEquals(true, zero.getMessage().contains("intervalDays must be 1-31"));
+        assertEquals(true, zero.getMessage().contains("intervalDays must be 1-1000"));
         IllegalArgumentException over = assertThrows(IllegalArgumentException.class,
                 () -> ScheduleSpecs.fromConfig("INTERVAL",
-                        "{\"intervalDays\":32,\"hour\":2,\"minute\":45,\"anchorDate\":\"2026-08-21T00:00:00Z\"}",
+                        "{\"intervalDays\":1001,\"hour\":2,\"minute\":45,\"anchorDate\":\"2026-08-21T00:00:00Z\"}",
                         null, null));
-        assertEquals(true, over.getMessage().contains("intervalDays must be 1-31"));
+        assertEquals(true, over.getMessage().contains("intervalDays must be 1-1000"));
     }
 
     // ---------- WEEKLY intervalWeeks（统一调度；存量无键=1 是唯一解析兼容点） ----------

@@ -20,6 +20,13 @@ public enum SdkScheduleType {
     /** 一次性指定时刻触发（onceAt） */
     ONCE,
 
-    /** 每 intervalDays 天固定时刻触发（1..31；anchorDate 为服务端写入的起算锚点日） */
-    INTERVAL
+    /** 每 intervalDays 天固定时刻触发（1..{@link #MAX_INTERVAL_DAYS}；anchorDate 为服务端写入的起算锚点日） */
+    INTERVAL;
+
+    /**
+     * 间隔天数上界（下界恒 1）：调度值域的单一真相源放 SDK 契约边界——api 包零依赖守卫
+     * （只许 java/lombok import）使本包不能反向引内部类，常量放这里才可被校验器/集合工厂/
+     * 调度规格/SDK 构造同源引用，不散落字面量。
+     */
+    public static final int MAX_INTERVAL_DAYS = 1000;
 }

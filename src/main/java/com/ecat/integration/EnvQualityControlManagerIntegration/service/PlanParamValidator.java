@@ -1,6 +1,7 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
 import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkDurationKey;
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkScheduleType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.util.QualityControlTypeEnum;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -225,8 +226,8 @@ public class PlanParamValidator {
             // 间隔天数必填（模板默认 2 由前端预填）；锚点日 anchorDate 由服务端从
             // planStartTime 墙钟日派生写入 config——无 planStartTime 无从派生，必须报错
             Integer intervalDays = dto.getIntervalDays();
-            if (intervalDays == null || intervalDays < 1 || intervalDays > 31) {
-                errors.add("间隔天数必须是 1-31 的整数");
+            if (intervalDays == null || intervalDays < 1 || intervalDays > SdkScheduleType.MAX_INTERVAL_DAYS) {
+                errors.add("间隔天数必须是 1-" + SdkScheduleType.MAX_INTERVAL_DAYS + " 的整数");
             }
             if (isBlank(dto.getPlanStartTime())) {
                 errors.add("按天间隔调度必须提供有效期起 planStartTime（间隔锚点日由其派生）");

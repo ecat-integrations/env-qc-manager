@@ -11,7 +11,7 @@
       </el-radio-group>
     </el-form-item>
     <el-form-item v-if="model.scheduleType === 'INTERVAL'" label="间隔天数" required>
-      <el-input-number v-model="model.intervalDays" :min="1" :max="31" :step="1" :precision="0" />
+      <el-input-number v-model="model.intervalDays" :min="1" :max="1000" :step="1" :precision="0" />
       <span class="qc-plan-hint">每 N 天执行一次（1 = 每天）</span>
     </el-form-item>
     <template v-if="model.scheduleType === 'WEEKLY'">
@@ -133,8 +133,8 @@ function validate() {
     ElMessage.warning('请选择' + startLabel);
     return false;
   }
-  if (m.scheduleType === 'INTERVAL' && (m.intervalDays == null || m.intervalDays < 1 || m.intervalDays > 31)) {
-    ElMessage.warning('间隔天数必须是 1-31 的整数');
+  if (m.scheduleType === 'INTERVAL' && (m.intervalDays == null || m.intervalDays < 1 || m.intervalDays > 1000)) {
+    ElMessage.warning('间隔天数必须是 1-1000 的整数');
     return false;
   }
   if (m.scheduleType === 'WEEKLY') {

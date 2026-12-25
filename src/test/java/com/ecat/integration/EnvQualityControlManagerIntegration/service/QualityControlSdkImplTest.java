@@ -77,9 +77,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1655,6 +1657,85 @@ class QualityControlSdkImplTest {
         assertEquals(request.getParams(), readBack.getParams());
         // schedule_config 确为服务端 toScheduleConfigJson 的落列形态（DAILY 只落 wall time）
         assertEquals("{\"hour\":8,\"minute\":30}", stored.get().getScheduleConfig());
+    }
+
+    /**
+     * toRequest 读→改→写闭环走真实服务链：getPlan 读回 → {@code toRequest().toBuilder()} 改名 →
+     * updatePlan 写回 → getPlan 断言 schedule/params equals、planName 已改。DAILY 与 INTERVAL
+     * 各覆盖一次——INTERVAL 读回带服务端锚点，须验证 toRequest 重建为请求形态（锚点置 null）
+     * 写回不被拒、读回锚点按 planStartTime 重新派生一致。
+     */
+    @Test
+    void getPlan_toRequest_thenUpdatePlan_roundTripsScheduleAndParams() {
+        QcmPlanMapper planMapper = mock(QcmPlanMapper.class);
+        QcmPlanScheduler scheduler = mock(QcmPlanScheduler.class);
+        Map<Long, QcmPlan> storedById = new HashMap<>();
+        AtomicLong seq = new AtomicLong(60L);
+        // insert 无自增回填：测试缝里赋 id；updateAll=整行替换（等价真实库全列 UPDATE），selectById 回读
+        when(planMapper.insert(any(QcmPlan.class))).thenAnswer(inv -> {
+            QcmPlan row = inv.getArgument(0, QcmPlan.class);
+            row.setId(seq.incrementAndGet());
+            storedById.put(row.getId(), row);
+            return 1;
+        });
+        when(planMapper.updateAll(any(QcmPlan.class))).thenAnswer(inv -> {
+            QcmPlan row = inv.getArgument(0, QcmPlan.class);
+            storedById.put(row.getId(), row);
+            return 1;
+        });
+        when(planMapper.selectById(anyLong())).thenAnswer(inv -> storedById.get(inv.getArgument(0, Long.class)));
+        QcmPlanServiceImpl realPlanService = new QcmPlanServiceImpl(planMapper, scheduler,
+                mock(QcmExecutionOrchestrator.class), new PlanParamValidator(), mock(EcatCore.class),
+                Clock.fixed(Instant.parse("2026-12-24T00:00:00Z"), ZoneOffset.UTC));
+        QualityControlSdkImpl sdkWithRealService = new QualityControlSdkImpl(orchestrator, recordService,
+                recordMapper, new PlanParamValidator(), phaseMapper, keyParamMapper, pointMapper, realPlanService);
+        SdkOperator operator = sdkLocalOperator("lims");
+
+        // DAILY：读回 → toRequest 改名 → 写回，schedule/params equals、名称已改
+        sdkWithRealService.createPlan(SdkPlanRequest.builder()
+                .planName("daily-span-real")
+                .qcType(SdkQcType.SPAN_CHECK)
+                .instruments(Collections.singletonList(SdkInstrument.SO2))
+                .schedule(DailySchedule.of(LocalTime.of(8, 30)))
+                .params(SpanParams.builder()
+                        .concentration(ppbQuantity("400.00"))
+                        .flowRate(lpmQuantity("4"))
+                        .build())
+                .build(), operator);
+        SdkPlanSetting dailyRead = sdkWithRealService.getPlan(61L);
+        SdkPlanRequest dailyEdit = dailyRead.toRequest().toBuilder().planName("daily-renamed").build();
+        assertEquals(61L, dailyEdit.getPlanId());
+        assertNull(dailyEdit.getInitialStatus());
+        sdkWithRealService.updatePlan(dailyEdit, operator);
+        SdkPlanSetting dailyReadBack = sdkWithRealService.getPlan(61L);
+        assertEquals("daily-renamed", dailyReadBack.getPlanName());
+        assertEquals(dailyRead.getSchedule(), dailyReadBack.getSchedule());
+        assertEquals(dailyRead.getParams(), dailyReadBack.getParams());
+
+        // INTERVAL：读回带服务端锚点 → toRequest 重建为请求形态（锚点 null，请求侧拒收锚）→ 写回不被拒
+        sdkWithRealService.createPlan(SdkPlanRequest.builder()
+                .planName("interval-span-real")
+                .qcType(SdkQcType.SPAN_CHECK)
+                .instruments(Collections.singletonList(SdkInstrument.SO2))
+                .planStartTime(Instant.parse("2026-12-01T00:00:00Z"))
+                .schedule(IntervalSchedule.of(2, LocalTime.of(8, 0)))
+                .params(SpanParams.builder()
+                        .concentration(ppbQuantity("400.00"))
+                        .flowRate(lpmQuantity("4"))
+                        .build())
+                .build(), operator);
+        SdkPlanSetting intervalRead = sdkWithRealService.getPlan(62L);
+        assertEquals(Instant.parse("2026-12-01T00:00:00Z"),
+                ((IntervalSchedule) intervalRead.getSchedule()).getAnchorDate());
+        SdkPlanRequest intervalEdit = intervalRead.toRequest().toBuilder().planName("interval-renamed").build();
+        assertEquals(IntervalSchedule.of(2, LocalTime.of(8, 0)), intervalEdit.getSchedule());
+        assertNull(intervalEdit.getInitialStatus());
+        sdkWithRealService.updatePlan(intervalEdit, operator);
+        SdkPlanSetting intervalReadBack = sdkWithRealService.getPlan(62L);
+        assertEquals("interval-renamed", intervalReadBack.getPlanName());
+        // 写回后锚点按同一 planStartTime 重新派生，读回形态 equals 不变
+        assertEquals(intervalRead.getSchedule(), intervalReadBack.getSchedule());
+        assertEquals(intervalRead.getParams(), intervalReadBack.getParams());
     }
 
     /** 一次性立刻执行读回 OnceSchedule 立即形态（at=null），与请求 immediate() equals。 */

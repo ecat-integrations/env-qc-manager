@@ -22,8 +22,9 @@ import java.util.function.Predicate;
  *   <li>DAILY/WEEKLY/MONTHLY 候选时刻秒恒为 00（墙钟 hour:minute）；ONCE 原样返回 onceAt。</li>
  *   <li>WEEKLY 隔周相位：周序差（锚周=含 anchorDate 的周，周一为一周之始）% intervalWeeks==0
  *       且 weekday∈weekdays；intervalWeeks=1 时相位恒命中（存量行无键语义）。</li>
- *   <li>INTERVAL 候选 = 锚点墙钟日 + k×intervalDays（k≥0）当日 hour:minute，逐日推进取
- *       严格晚于 after 的最小者；锚点由保存侧从 planStartTime 派生写入，编辑改期即重锚。</li>
+ *   <li>INTERVAL 候选 = 锚点墙钟日 + k×intervalDays（k≥0）当日 hour:minute，k 按日序差算术
+ *       直取（ceil），候选不严格晚于 after 再取下一对齐日；锚点由保存侧从 planStartTime 派生
+ *       写入，编辑改期即重锚。</li>
  *   <li>有效期窗口闭区间：候选 &lt; planStart 跳过继续推进；候选 &gt; planEnd 后无命中返回 empty。</li>
  *   <li>MONTHLY 当月无选中日（如 31 日遇 9 月）自然跳过该月。</li>
  *   <li>未知/缺失 type 抛 {@link IllegalArgumentException}（严格模式，不猜默认）。</li>
@@ -61,8 +62,8 @@ public final class ScheduleCalculator {
                 return nextFireByDay(spec, after, zone,
                         cursor -> spec.getMonthDays().contains(cursor.getDayOfMonth()), 62);
             case INTERVAL:
-                // 间隔≤31 → 距下一对齐日至多 30 天，62 天上限内必有命中或窗口外，不死循环
-                return nextFireByDay(spec, after, zone, intervalDayMatcher(spec, zone), 62);
+                // 间隔上界 1000：逐日扫描会越过固定上限，改算术直取下一对齐日（对齐日序列自身收敛，无死循环）
+                return nextFireInterval(spec, after, zone);
             default:
                 throw new IllegalArgumentException("unknown schedule type: " + spec.getType());
         }
@@ -90,15 +91,30 @@ public final class ScheduleCalculator {
     }
 
     /**
-     * INTERVAL 日匹配：候选日 = 锚点墙钟日 + k×intervalDays（k≥0）。锚点是保存时刻的
-     * Instant，只取其 zone 墙钟日参与日序计算，时刻部分不掺入（服务端保存时写、编辑时重锚）。
+     * INTERVAL 下一触发：算术直取下一对齐日（候选日 = 锚点墙钟日 + k×intervalDays，k≥0）。
+     * 锚点是保存时刻的 Instant，只取其 zone 墙钟日参与日序计算，时刻部分不掺入（服务端保存时写、
+     * 编辑时重锚）。k 从「after 墙钟日与锚点的日序差」向上取整起步——锚前（diff&lt;0）从 k=0
+     * 起步即锚点日之前不触发；候选不严格晚于 after（同分钟触发点已过）取下一对齐日；候选早于
+     * 窗口起点继续推进，越窗口终点（闭区间外）返回 empty。k 逐次 +1 候选单调后移，窗口无上界时
+     * 也必然到达「严格晚于 after 且入窗」的候选，无死循环（间隔上界 1000 天也适用）。
      */
-    private static Predicate<ZonedDateTime> intervalDayMatcher(ScheduleSpec spec, ZoneId zone) {
+    private static Optional<Instant> nextFireInterval(ScheduleSpec spec, Instant after, ZoneId zone) {
         LocalDate anchor = spec.getAnchorDate().atZone(zone).toLocalDate();
-        return cursor -> {
-            long diff = ChronoUnit.DAYS.between(anchor, cursor.toLocalDate());
-            return diff >= 0 && diff % spec.getIntervalDays() == 0;
-        };
+        long intervalDays = spec.getIntervalDays();
+        long diff = ChronoUnit.DAYS.between(anchor, after.atZone(zone).toLocalDate());
+        long k = diff < 0 ? 0 : (diff + intervalDays - 1) / intervalDays;
+        while (true) {
+            Instant candidate = anchor.plusDays(k * intervalDays)
+                    .atTime(spec.getHour(), spec.getMinute()).atZone(zone).toInstant();
+            if (candidate.isAfter(after) && withinWindow(spec, candidate)) {
+                return Optional.of(candidate);
+            }
+            if (spec.getPlanEndTime() != null && candidate.isAfter(spec.getPlanEndTime())) {
+                // 已越过窗口终点，后续候选只会更晚
+                return Optional.empty();
+            }
+            k++;
+        }
     }
 
     private static Optional<Instant> nextFireOnce(ScheduleSpec spec, Instant after) {
@@ -115,8 +131,9 @@ public final class ScheduleCalculator {
         // 同分钟不触发：从 after 的下一分钟起点开始逐日推进
         ZonedDateTime cursor = after.atZone(zone).truncatedTo(ChronoUnit.MINUTES)
                 .plusMinutes(1);
-        // 上限防死循环：DAILY/MONTHLY/INTERVAL 用 62 天（任何合法日程两月内必有命中或窗口外）；
-        // WEEKLY 按 intervalWeeks 推导（见调用处），越界仍未命中按窗口外处理
+        // 上限防死循环：DAILY/MONTHLY 用 62 天（任何合法日程两月内必有命中或窗口外，
+        // INTERVAL 已改算术直取不走本扫描）；WEEKLY 按 intervalWeeks 推导（见调用处），
+        // 越界仍未命中按窗口外处理
         for (int i = 0; i < maxDays; i++) {
             ZonedDateTime candidate = cursor.toLocalDate()
                     .atTime(spec.getHour(), spec.getMinute()).atZone(zone);

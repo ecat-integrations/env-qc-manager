@@ -198,7 +198,7 @@ class ScheduleCalculatorTest {
         assertThrows(UnsupportedOperationException.class, () -> spec.getWeekdays().add(7));
     }
 
-    // ---------- INTERVAL（03 设计 §7.1：候选=锚点墙钟日+k×intervalDays 当日 hour:minute，62 天上限沿用） ----------
+    // ---------- INTERVAL（03 设计 §7.1：候选=锚点墙钟日+k×intervalDays 当日 hour:minute，算术直取） ----------
 
     /** INTERVAL spec：锚点带保存时刻 15:23，验证锚点只取墙钟日、其时刻不参与日序计算。 */
     private static ScheduleSpec interval(int intervalDays, int anchorYear, int anchorMonth, int anchorDay,
@@ -237,11 +237,30 @@ class ScheduleCalculatorTest {
     }
 
     @Test
-    void interval_maxInterval31_nextWithin62DayCap() {
-        // 间隔上界 31：锚点 08-01、after=08-02 → 下一对齐日 09-01（推进 30 天 < 62 天上限，不死循环）
+    void interval_interval31_nextAlignedArithmetic() {
+        // 间隔 31：锚点 08-01、after=08-02 → 日序差 1，k=ceil(1/31)=1 → 下一对齐日 09-01
         assertEquals(wall(2026, 9, 1, 2, 45),
                 ScheduleCalculator.nextFire(interval(31, 2026, 8, 1, 2, 45),
                         at(2026, 8, 2, 0, 0, 0), ZONE).get());
+    }
+
+    @Test
+    void interval_maxInterval1000_nextAlignedBeyondOld62DayCap() {
+        // 间隔上界 1000：锚点 2024-09-01、after=2026-08-02 → 日序差 700，k=1 → 对齐日 2027-05-29
+        // （距 after 恰 300 天：旧 62 天逐日扫描上限会把该场景误判为窗口外，算术直取不受扫描窗限制）
+        assertEquals(wall(2027, 5, 29, 2, 45),
+                ScheduleCalculator.nextFire(interval(1000, 2024, 9, 1, 2, 45),
+                        at(2026, 8, 2, 0, 0, 0), ZONE).get());
+    }
+
+    @Test
+    void interval_maxInterval1000_alignedDayPastPlanEnd_returnsEmpty() {
+        // 千天间隔的首个「严格晚于 after」对齐日（2027-05-29）已越 planEndTime（2027-03-01）→ 窗口外，
+        // 而非扫描上限的假 empty——算术路径必须推进到真实对齐日后再判窗
+        ScheduleSpec spec = ScheduleSpec.builder().type(ScheduleType.INTERVAL).hour(2).minute(45)
+                .intervalDays(1000).anchorDate(at(2024, 9, 1, 15, 23, 0))
+                .planEndTime(wall(2027, 3, 1, 0, 0)).build();
+        assertFalse(ScheduleCalculator.nextFire(spec, at(2026, 8, 2, 0, 0, 0), ZONE).isPresent());
     }
 
     @Test

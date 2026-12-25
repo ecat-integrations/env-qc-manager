@@ -5,6 +5,7 @@ import lombok.Value;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -106,7 +107,7 @@ public class SdkPlanSetting {
     @Deprecated
     Instant onceAt;
 
-    /** 间隔天数（1..31）；仅 INTERVAL 非空。
+    /** 间隔天数（1..1000，上界真相源=SdkScheduleType.MAX_INTERVAL_DAYS）；仅 INTERVAL 非空。
      * @deprecated 走 {@code IntervalSchedule#getIntervalDays()}（int 原始值） */
     @Deprecated
     Integer intervalDays;
@@ -150,4 +151,32 @@ public class SdkPlanSetting {
      * @deprecated 走 {@code SpanParams#getManualZeroDrift()}（原生单位量；仅跨度族参数子类有此字段） */
     @Deprecated
     BigDecimal zeroResponseManualPpb;
+
+    /**
+     * 读→改→写便利：把当前设置转成编辑请求（planId 非空，配合 {@link SdkPlanRequest#toBuilder()}
+     * 改字段后交 {@code QualityControlSdk#updatePlan}），改名等小改不必手工重拼三段。
+     * 只拷可编辑字段（固定段 + 同一组 {@code schedule}/{@code params} 对象，直接复用引用）；
+     * INTERVAL 的读回形态带服务端锚点而请求侧拒收，故经 {@link IntervalSchedule#of(int, LocalTime)}
+     * 请求形态工厂重建（锚点置 null）。运行时字段（status/enabled/nextFireTime/lastFireTime/审计）
+     * 与仅创建语义的 {@code initialStatus} 一律不带入——计划启停不走本方法，经
+     * {@code QualityControlSdk#enablePlan}/{@code QualityControlSdk#pausePlan}。
+     */
+    public SdkPlanRequest toRequest() {
+        SdkSchedule requestSchedule = schedule;
+        if (schedule instanceof IntervalSchedule) {
+            IntervalSchedule readBack = (IntervalSchedule) schedule;
+            requestSchedule = IntervalSchedule.of(readBack.getIntervalDays(), readBack.getTime());
+        }
+        return SdkPlanRequest.builder()
+                .planId(planId)
+                .planName(planName)
+                .qcType(qcType)
+                .instruments(instruments)
+                .planStartTime(planStartTime)
+                .planEndTime(planEndTime)
+                .durationOverrides(durationOverrides)
+                .schedule(requestSchedule)
+                .params(params)
+                .build();
+    }
 }

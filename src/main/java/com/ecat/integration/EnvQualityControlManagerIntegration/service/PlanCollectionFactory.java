@@ -1,5 +1,6 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.service;
 
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkScheduleType;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.CollectionCreateDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.CollectionCreateResult;
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.PlanSaveDto;
@@ -171,7 +172,8 @@ public class PlanCollectionFactory {
         switch (dto.getScheduleType()) {
             case "INTERVAL":
                 if (dto.getIntervalDays() == null) {
-                    throw new IllegalArgumentException("INTERVAL 调度必须提供 intervalDays（1-31）");
+                    throw new IllegalArgumentException(
+                            "INTERVAL 调度必须提供 intervalDays（1-" + SdkScheduleType.MAX_INTERVAL_DAYS + "）");
                 }
                 if (isBlank(dto.getPlanStartTime())) {
                     throw new IllegalArgumentException("INTERVAL 调度必须提供 planStartTime（间隔锚点日由其派生）");

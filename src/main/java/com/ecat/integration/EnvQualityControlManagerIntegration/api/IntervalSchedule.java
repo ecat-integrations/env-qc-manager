@@ -18,7 +18,7 @@ import java.time.LocalTime;
 @EqualsAndHashCode
 public final class IntervalSchedule extends SdkSchedule {
 
-    /** 间隔天数（1-31） */
+    /** 间隔天数（1-{@link SdkScheduleType#MAX_INTERVAL_DAYS}，上界真相源在契约枚举上） */
     int intervalDays;
 
     /** 每次触发的墙钟时刻（精确到分钟） */
@@ -41,8 +41,9 @@ public final class IntervalSchedule extends SdkSchedule {
     /** 读回形态：带服务端写入的锚点日 */
     public static IntervalSchedule of(int intervalDays, LocalTime time, Instant anchorDate) {
         DailySchedule.requireMinutePrecision(time);
-        if (intervalDays < 1 || intervalDays > 31) {
-            throw new IllegalArgumentException("间隔天数必须是 1-31 的整数: " + intervalDays);
+        if (intervalDays < 1 || intervalDays > SdkScheduleType.MAX_INTERVAL_DAYS) {
+            throw new IllegalArgumentException(
+                    "间隔天数必须是 1-" + SdkScheduleType.MAX_INTERVAL_DAYS + " 的整数: " + intervalDays);
         }
         return new IntervalSchedule(intervalDays, time, anchorDate);
     }

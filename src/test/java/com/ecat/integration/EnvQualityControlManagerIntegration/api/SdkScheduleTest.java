@@ -95,7 +95,11 @@ class SdkScheduleTest {
         assertEquals(anchor, IntervalSchedule.of(2, TIME, anchor).getAnchorDate());
 
         assertThrows(IllegalArgumentException.class, () -> IntervalSchedule.of(0, TIME));
-        assertThrows(IllegalArgumentException.class, () -> IntervalSchedule.of(32, TIME));
+        // 上界=SdkScheduleType.MAX_INTERVAL_DAYS（单一真相源在契约枚举上）：MAX 合法、MAX+1 构造期拒绝
+        assertEquals(SdkScheduleType.MAX_INTERVAL_DAYS,
+                IntervalSchedule.of(SdkScheduleType.MAX_INTERVAL_DAYS, TIME).getIntervalDays());
+        assertThrows(IllegalArgumentException.class,
+                () -> IntervalSchedule.of(SdkScheduleType.MAX_INTERVAL_DAYS + 1, TIME));
         assertThrows(IllegalArgumentException.class, () -> IntervalSchedule.of(2, LocalTime.of(9, 30, 2)));
     }
 

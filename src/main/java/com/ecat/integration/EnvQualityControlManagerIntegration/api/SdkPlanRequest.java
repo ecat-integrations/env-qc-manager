@@ -22,7 +22,7 @@ import java.util.Map;
  * @author coffee
  */
 @Value
-@Builder
+@Builder(toBuilder = true)
 public class SdkPlanRequest {
 
     /** 计划 ID：null=创建；非空=编辑（限 ACTIVE/PAUSED，FINISHED 拒绝编辑） */

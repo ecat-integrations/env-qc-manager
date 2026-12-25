@@ -172,7 +172,7 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 **三段拼装请求**（`SdkPlanRequest` = 固定段 + 调度段 `schedule` + 执行参数段 `params`）：
 
 - **固定段**：planId（null=创建）/ planName / qcType / instruments / planStartTime / planEndTime / durationOverrides（`Map<SdkDurationKey,Number>` 稀疏；值用 `Number` 而非整数——稳定度阈值类键可非整数，多点/准确度的序列键结构性不在本段、梯度点走 params 的 pointPercents）/ `initialStatus`（**仅创建语义**：null=ACTIVE、PAUSED=创建后即暂停、FINISHED 入口拒绝；**编辑必须为 null**——编辑不改状态，启停走 enablePlan/pausePlan）。
-- **schedule（五选一，子类即形态，构造期拦截非法值）**：`OnceSchedule.immediate()`（创建即触发一次，页面「立刻执行」同语义；**与 initialStatus=PAUSED 互斥**，同传即拒）/ `OnceSchedule.at(instant)`（须晚于当前，保存校验器判）/ `DailySchedule.of(time)` / `WeeklySchedule.of(time, weekdays[, intervalWeeks 1-52])`（隔周相位锚=planStartTime 派生）/ `MonthlySchedule.of(time, monthDays 1-31)` / `IntervalSchedule.of(intervalDays 1-31, time)`（锚点日由服务端从 planStartTime 墙钟日派生写入，**请求携带锚点即拒**）。各时刻字段 `LocalTime` 精确到分钟（秒/纳秒分量拒绝）。
+- **schedule（五选一，子类即形态，构造期拦截非法值）**：`OnceSchedule.immediate()`（创建即触发一次，页面「立刻执行」同语义；**与 initialStatus=PAUSED 互斥**，同传即拒）/ `OnceSchedule.at(instant)`（须晚于当前，保存校验器判）/ `DailySchedule.of(time)` / `WeeklySchedule.of(time, weekdays[, intervalWeeks 1-52])`（隔周相位锚=planStartTime 派生）/ `MonthlySchedule.of(time, monthDays 1-31)` / `IntervalSchedule.of(intervalDays 1-1000, time)`（锚点日由服务端从 planStartTime 墙钟日派生写入，**请求携带锚点即拒**）。各时刻字段 `LocalTime` 精确到分钟（秒/纳秒分量拒绝）。
 - **params（按质控类型分型，`qcType` ↔ 子类全函数）**：形态把关在 SDK 保存入口（子类与 qcType 不匹配即 `IllegalArgumentException`，在保存校验器之前）；**字段不出现在子类上 = 该类型不可设**（如零点族无浓度字段、人工核查无校准策略字段），比运行期拒绝更早挡住。闭集（基类+8 final 子类、qcType→子类全函数、枚举值域↔校验器常量集）由锁测试守卫。
 
 | params 子类 | 覆盖 SdkQcType | 类型专属字段（另有公共字段 flowRate / sameDayPriority 在基类） |
@@ -188,6 +188,11 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 
 - **量字段口径**（计划参数与结果同守 D7「不让使用者猜单位」）：浓度=受检气种原生单位量（**CO→ppm、其余→ppb**；请求单位串须等于该气种原生单位 full string，错配即 IAE；保存入口换算成内部 ppb 落列——换算走单位体系比例，修约面在量工厂）；流量=`LiterFlowUnit.L_PER_MINUTE` 量（可空，提供则 ∈(0,50]）；梯度点=`RatioUnit.PERCENT` 量（0~100）。**回读的量为按规则修约后的规范形态**（ppb 2 位 / ppm 3 位 / 流量按落库原值标度），请求值与回读值 equals 须按规范位数给值。
 - **读回 = 同一组对象 + 扁平双轨保留**：`getPlan`/`queryPlans*` 返回的 `schedule`/`params` 与保存请求**同形态对等**——其余 schedule/params 字段 equals（结构一致性由锁测试钉住），两处系统性例外：① INTERVAL 的读回多服务端锚 `IntervalSchedule.anchorDate`（请求侧恒 null，锚由 planStartTime 派生写入）；② 量字段以规范修约形态为准（ppb 2 位 / ppm 3 位 / 流量按落库原值标度），请求按规范位数给值即 equals。一次性立刻执行回读 `OnceSchedule.immediate()` 形态（at=null）。5.2.0 既有扁平字段**全部保留并标 `@Deprecated`** 指向 schedule/params 的对应读取点（A 方案：已发版契约不删；值与结构化对象同一次解析/同一批列值派生，扁平↔结构化一致性由锁测试保证，下个 major 统一删除）；`enabled`（是否启用）保留，= `status==ACTIVE`。注意两面的数值口径差异：扁平参数字段是落库原值（内部 ppb / L/min / 0~1 小数），结构化 params 是换算修约后的量（原生单位 / %）。
+- **读→改→写**：`SdkPlanSetting.toRequest()` 把读回设置转成编辑请求（planId 非空），只携可编辑字段（固定段 + 同一组 `schedule`/`params` 对象；INTERVAL 锚点按请求形态置 null），运行时字段（status/enabled/nextFireTime/审计）与 `initialStatus` 不带入——改名等小改不必手工重拼三段；计划启停不经此，走 `enablePlan`/`pausePlan`：
+
+```java
+sdk.updatePlan(sdk.getPlan(id).toRequest().toBuilder().planName("新名").build(), operator);
+```
 - **enablePlan/pausePlan**：与页面「启用/暂停」同一 REST 状态机（单一事实源在 service，消息逐字一致）——不存在 → IAE；FINISHED → IAE；已处于目标状态 → IAE；启用=从当前时刻重算 next（不追补），暂停=nextFireTime 清空。
 - **单一事实源**：createPlan/updatePlan 与 REST 保存同一套参数校验器，非法字段逐条以 `IllegalArgumentException` 报回（消息与 REST 逐字一致）；词汇全部 api 枚举，时刻字段 Instant。
 - **失败语义**（异常通道 vs 回执通道按拒绝性质分）：
@@ -200,7 +205,7 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 | createPlan `initialStatus=FINISHED`；updatePlan 带 initialStatus | 初始状态形态把关 | `IllegalArgumentException` |
 | createPlan `initialStatus=PAUSED` × `OnceSchedule.immediate()` | 立刻执行与初始暂停互斥（立刻模式创建即触发，无法建完即停；入口拦截、不触保存） | `IllegalArgumentException` |
 | createPlan/updatePlan | params 子类与 qcType 不匹配 / params 缺失 / schedule 缺失 | `IllegalArgumentException`（入口形态把关） |
-| createPlan/updatePlan | schedule 子类字段越界（monthDays 0/32、intervalDays 0/32、intervalWeeks 0/53、带秒时刻等） | `IllegalArgumentException`（工厂构造期） |
+| createPlan/updatePlan | schedule 子类字段越界（monthDays 0/32、intervalDays 0/1001、intervalWeeks 0/53、带秒时刻等） | `IllegalArgumentException`（工厂构造期） |
 | createPlan/updatePlan | 量单位错配（浓度非该气种原生单位/流量非 L/min/梯度点非 %）或量值缺失 | `IllegalArgumentException` |
 | updatePlan / deletePlan | 计划正在运行 | **不拦**（计划是配置，在跑记录不受影响） |
 | enablePlan / pausePlan | FINISHED 计划 / 已处于目标状态 | `IllegalArgumentException`（消息与 REST 逐字一致） |
@@ -227,7 +232,7 @@ SdkTriggerReply runPlan(long planId, SdkOperator operator)                // 忙
 | monthDays: Set\<Integer\>（1-31） | MonthlySchedule.monthDays: Set\<Integer\> | 值域不变，域校验收进子类工厂 |
 | onceMode: "IMMEDIATE"/"SCHEDULED" | OnceSchedule.at 为 null ⇔ IMMEDIATE | String 模式词表删除（`immediate()` 工厂；at 空/非空即模式） |
 | onceAt: Instant | OnceSchedule.at: Instant | 更名并挂到子类 |
-| intervalDays（Integer 1-31） | IntervalSchedule.intervalDays: int | Integer → int；**锚点日请求不收**（服务端从 planStartTime 派生，携带即拒） |
+| intervalDays（Integer 1-1000） | IntervalSchedule.intervalDays: int | Integer → int；**锚点日请求不收**（服务端从 planStartTime 派生，携带即拒） |
 | concentrationPpb: BigDecimal（内部 ppb） | SpanParams / AuditSpanParams.concentration: SdkQuantity | 裸数 → 原生单位量（CO→ppm、其余→ppb，单位串错配即 IAE）；跨度/人工核查**必填**，其余类型无字段 |
 | flowRateLpm: BigDecimal | SdkQcParams.flowRate: SdkQuantity（基类公共字段） | L/min 裸数 → 量（unit=`LiterFlowUnit.L_PER_MINUTE`） |
 | pointPercents: List\<BigDecimal\>（0~1 小数） | MultiPointParams / AccuracyParams.pointPercents: List\<SdkQuantity\> | 0~1 小数 → 0~100 百分比量（unit=`RatioUnit.PERCENT`） |

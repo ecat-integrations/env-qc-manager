@@ -647,7 +647,7 @@ class PlanParamValidatorTest {
         assertFalse(errors.isEmpty());
     }
 
-    // ---------- INTERVAL 调度（intervalDays∈[1,31]；锚点日由 planStartTime 派生，必填） ----------
+    // ---------- INTERVAL 调度（intervalDays∈[1,1000]；锚点日由 planStartTime 派生，必填） ----------
 
     @Test
     void intervalWithTemplateDefaultDaysValid() {
@@ -658,28 +658,28 @@ class PlanParamValidatorTest {
     }
 
     @Test
-    void intervalBoundaryDays1And31Valid() {
+    void intervalBoundaryDays1And1000Valid() {
         base.setScheduleType("INTERVAL");
         base.setPlanStartTime("2026-09-24T00:00:00Z");
         base.setIntervalDays(1);
         assertValid(base, validate(base));
-        base.setIntervalDays(31);
+        base.setIntervalDays(1000);
         assertValid(base, validate(base));
     }
 
     @Test
     void intervalDaysMissingRejected() {
         base.setScheduleType("INTERVAL");
-        assertTrue(validate(base).contains("间隔天数必须是 1-31 的整数"));
+        assertTrue(validate(base).contains("间隔天数必须是 1-1000 的整数"));
     }
 
     @Test
     void intervalDaysOutOfRangeRejected() {
         base.setScheduleType("INTERVAL");
         base.setIntervalDays(0);
-        assertTrue(validate(base).contains("间隔天数必须是 1-31 的整数"));
-        base.setIntervalDays(32);
-        assertTrue(validate(base).contains("间隔天数必须是 1-31 的整数"));
+        assertTrue(validate(base).contains("间隔天数必须是 1-1000 的整数"));
+        base.setIntervalDays(1001);
+        assertTrue(validate(base).contains("间隔天数必须是 1-1000 的整数"));
     }
 
     @Test

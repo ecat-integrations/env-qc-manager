@@ -1,5 +1,7 @@
 package com.ecat.integration.EnvQualityControlManagerIntegration.schedule;
 
+import com.ecat.integration.EnvQualityControlManagerIntegration.api.SdkScheduleType;
+
 import lombok.Builder;
 import lombok.Value;
 
@@ -18,7 +20,7 @@ import java.util.Set;
  * <p>构造期拦截非法值（hour 0-23、minute 0-59、weekdays 值域 1-7、monthDays 值域 1-31、
  * 按类型的必填集合：WEEKLY 须非空 weekdays 且 intervalWeeks∈[1,52]（>1 另须 anchorDate）、
  * MONTHLY 须非空 monthDays、ONCE 须 onceAt、
- * INTERVAL 须 intervalDays∈[1,31] 且 anchorDate 非空），
+ * INTERVAL 须 intervalDays∈[1,{@link SdkScheduleType#MAX_INTERVAL_DAYS}] 且 anchorDate 非空），
  * 非法直接抛 {@link IllegalArgumentException}，计算函数内不重复判。</p>
  *
  * <p>有效期窗口 planStartTime/planEndTime 为闭区间：候选 &lt; planStart 直接跳过，
@@ -32,7 +34,7 @@ public class ScheduleSpec {
     ScheduleType type;
     int hour;
     int minute;
-    /** 间隔天数（1..31），仅 INTERVAL 使用，须提供。 */
+    /** 间隔天数（1..{@link SdkScheduleType#MAX_INTERVAL_DAYS}，上界真相源在 api 契约边界），仅 INTERVAL 使用，须提供。 */
     int intervalDays;
     /** 锚点日（服务端写=创建/编辑日），仅 INTERVAL 使用，须提供；候选=anchorDate + k×intervalDays。 */
     Instant anchorDate;
@@ -97,8 +99,9 @@ public class ScheduleSpec {
             case INTERVAL:
                 // 候选=anchorDate + k×intervalDays 当日 hour:minute；两参数由服务端装配恒写入，
                 // 缺失即坏行——构造期拦截，计算函数内不重复判（与 WEEKLY/MONTHLY 必填集合同一惯例）
-                if (intervalDays < 1 || intervalDays > 31) {
-                    throw new IllegalArgumentException("intervalDays must be 1-31 for INTERVAL schedule: " + intervalDays);
+                if (intervalDays < 1 || intervalDays > SdkScheduleType.MAX_INTERVAL_DAYS) {
+                    throw new IllegalArgumentException("intervalDays must be 1-"
+                            + SdkScheduleType.MAX_INTERVAL_DAYS + " for INTERVAL schedule: " + intervalDays);
                 }
                 if (anchorDate == null) {
                     throw new IllegalArgumentException("anchorDate is required for INTERVAL schedule");

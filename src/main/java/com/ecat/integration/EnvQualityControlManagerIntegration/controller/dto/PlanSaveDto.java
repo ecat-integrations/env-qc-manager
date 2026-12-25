@@ -47,7 +47,7 @@ public class PlanSaveDto {
     /** 分（0-59） */
     private Integer minute;
 
-    /** INTERVAL：间隔天数（1-31，INTERVAL 必填；日常核查模板预填 2）。锚点日 anchorDate 由服务端从 planStartTime 派生写入 config，不收 */
+    /** INTERVAL：间隔天数（1-1000，INTERVAL 必填；日常核查模板预填 2）。锚点日 anchorDate 由服务端从 planStartTime 派生写入 config，不收 */
     private Integer intervalDays;
 
     /** WEEKLY：隔周数（1-52；空=每 1 周，与存量无键语义等价；&gt;1 时须提供 planStartTime——周相位锚由其派生） */

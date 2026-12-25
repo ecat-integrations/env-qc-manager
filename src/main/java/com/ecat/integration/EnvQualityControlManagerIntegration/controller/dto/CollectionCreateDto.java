@@ -28,7 +28,7 @@ public class CollectionCreateDto {
     /** 调度类型：INTERVAL / WEEKLY / MONTHLY（集合不再产出 DAILY，按天语义走 INTERVAL；ONCE 被显式拒绝——共享气路套件须逐行错峰，单时刻无法承载；日常集合也能配任意类型——快捷方式是预填不是限制） */
     private String scheduleType;
 
-    /** INTERVAL：间隔天数 1-31（服务端不猜默认，缺省即拒） */
+    /** INTERVAL：间隔天数 1-1000（服务端不猜默认，缺省即拒） */
     private Integer intervalDays;
 
     /** WEEKLY：隔周数 1-52（空=每 1 周；>1 时须提供 planStartTime） */

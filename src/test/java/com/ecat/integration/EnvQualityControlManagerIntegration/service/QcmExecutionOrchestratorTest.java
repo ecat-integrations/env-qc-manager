@@ -40,6 +40,7 @@ import org.mockito.MockedStatic;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -70,6 +71,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -1000,6 +1002,123 @@ class QcmExecutionOrchestratorTest {
                 anyString(), any(Map.class), any(List.class), any(List.class),
                 isNull(), isNull(), anyLong(),
                 org.mockito.ArgumentMatchers.any(), isNull(), isNull());
+    }
+
+    // ---------- 结果两步写：快照先行、终态收尾 ----------
+
+    /**
+     * 两步写顺序锁：先冻结结果快照（is_pass 等判定列），最后才把记录置终态——
+     * 看到「执行成功」的读取方必然同时看得到判定结论。此前先置 SUCCESS 再冻结，
+     * 两步之间可读到「成功但 is_pass 为空」的中间态。回调链内复用同一 record 对象
+     * （验证期读引用只见终态回写），故按落库/冻结发生时刻记录事件序列判序。
+     */
+    @Test
+    void successCallback_snapshotFrozenBeforeTerminalStatus() {
+        when(formatter.format(any(), any(), any(), anyString(), anyLong()))
+                .thenReturn("{\"result\":{\"isPass\":true}}");
+        CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
+        when(composer.isRunning()).thenReturn(false);
+        when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
+        List<String> eventOrder = new ArrayList<>();
+        doAnswer(inv -> {
+            eventOrder.add("update:status=" + inv.<QcmRecord>getArgument(0).getExecutionStatus());
+            return 1;
+        }).when(recordService).updateQcmRecord(any());
+        doAnswer(inv -> {
+            eventOrder.add("freeze");
+            return null;
+        }).when(snapshotWriter).freezeResultSnapshot(anyLong(), anyString(), any(Map.class),
+                any(List.class), any(List.class), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), anyLong(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
+        future.complete(new ExecutorResultBase(true, false));
+
+        // 受理 RUNNING 标记 → 快照冻结 → 终态 SUCCESS：终态是最后一笔，看到终态必然已见快照
+        assertEquals(Arrays.asList(
+                        "update:status=" + ExecutionStatusEnum.RUNNING.getCode().intValue(),
+                        "freeze",
+                        "update:status=" + ExecutionStatusEnum.SUCCESS.getCode().intValue()),
+                eventOrder, "先冻结结果快照、终态收尾（终态之前必有快照）");
+    }
+
+    /**
+     * 快照冻结失败的兜底顺序：冻结尝试在前，其后紧跟两笔收尾写入——先兜底终态（真实结果日志，
+     * 不卡执行中）再 exceptionally 留因（异常未被吞）。回调链内复用同一 record 对象
+     * （exceptionally 会改写字段），故按落库时刻取值快照断言状态/日志序列。
+     */
+    @Test
+    void successCallback_snapshotFailureStillSetsTerminalThenRethrows() {
+        String logJson = "{\"result\":{\"isPass\":true}}";
+        when(formatter.format(any(), any(), any(), anyString(), anyLong())).thenReturn(logJson);
+        doThrow(new IllegalStateException("snapshot write broken"))
+                .when(snapshotWriter).freezeResultSnapshot(anyLong(), anyString(), any(Map.class),
+                        any(List.class), any(List.class), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), anyLong(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
+        when(composer.isRunning()).thenReturn(false);
+        when(composer.getRunningExecutor()).thenReturn(mock(AbstractCalibrationFlow.class));
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
+        List<Integer> statusAtWrite = new ArrayList<>();
+        List<String> logAtWrite = new ArrayList<>();
+        doAnswer(inv -> {
+            QcmRecord r = inv.getArgument(0);
+            statusAtWrite.add(r.getExecutionStatus());
+            logAtWrite.add(r.getExecutionLog());
+            return 1;
+        }).when(recordService).updateQcmRecord(any());
+        orchestrator.triggerExecution(singleInstrumentRequest().build(), TriggerSource.MANUAL, "user");
+        future.complete(new ExecutorResultBase(true, false));
+
+        // 落库序列：RUNNING → 兜底终态 SUCCESS（真实结果日志，非 stub）→ exceptionally 留因 FAILED
+        assertEquals(Arrays.asList(ExecutionStatusEnum.RUNNING.getCode().intValue(),
+                        ExecutionStatusEnum.SUCCESS.getCode().intValue(),
+                        ExecutionStatusEnum.FAILED.getCode().intValue()),
+                statusAtWrite, "快照失败也必须先落真实结果终态（不得卡执行中），异常再经 exceptionally 留因");
+        assertTrue(String.valueOf(logAtWrite.get(0)).contains("执行中"), "首笔为受理执行中标记");
+        assertEquals(logJson, logAtWrite.get(1), "兜底终态携带真实结果日志（非 stub）");
+        assertEquals("{}", logAtWrite.get(2), "第三笔为 exceptionally 的 stub 留因");
+        org.mockito.InOrder inOrder = org.mockito.Mockito.inOrder(snapshotWriter, recordService);
+        inOrder.verify(snapshotWriter).freezeResultSnapshot(eq(100L), anyString(), any(Map.class),
+                any(List.class), any(List.class), isNull(), isNull(), anyLong(), anyString(), isNull(), isNull());
+        inOrder.verify(recordService, times(2)).updateQcmRecord(any());
+    }
+
+    /**
+     * 终态收尾是最后一笔写库：停止行的收尾 update 必须署名停止者（快照层同规则），
+     * 不得把停止者留痕盖回系统账号——终库 updated_by 以最后一笔为准。
+     */
+    @Test
+    void stopExecution_terminalWriteKeepsStopOperatorAsUpdatedBy() {
+        AbstractCalibrationFlow flow = mock(AbstractCalibrationFlow.class);
+        stubIdleAndRunningFlow();
+        when(composer.getRunningExecutor()).thenReturn(flow);
+        CompletableFuture<ExecutorResultBase> future = new CompletableFuture<>();
+        when(composer.execute(any(ExecutorType.class), anyString(), any(Map.class), any(ReadingSourceResolver.class))).thenReturn(future);
+        BatchResult accepted = orchestrator.triggerExecution(
+                singleInstrumentRequest().build(), TriggerSource.REMOTE, "sdk");
+        List<QcmRecord> inserted = captureInsertedBatch(1);
+        long recordId = accepted.getRecordIds().get(0);
+        String batchId = inserted.get(0).getBatchId();
+        when(recordMapper.selectStopTargetById(recordId)).thenReturn(liteTarget(recordId, batchId,
+                ExecutionStatusEnum.RUNNING.getCode().intValue()));
+        when(recordMapper.selectBatchRowIds(batchId)).thenReturn(Collections.singletonList(recordId));
+        stubStopWrites(batchId, 1);
+        doAnswer(inv -> {
+            ExecutorResultBase stopped = new ExecutorResultBase(false, true);
+            stopped.setErrorMessage(QcmExecutionOrchestrator.COMPOSER_STOP_EVALUATION);
+            future.complete(stopped);
+            return null;
+        }).when(flow).stop();
+
+        orchestrator.stopExecution(recordId, null, null, false, "scada@10.0.0.1:5025");
+
+        ArgumentCaptor<QcmRecord> captor = ArgumentCaptor.forClass(QcmRecord.class);
+        verify(recordService, times(2)).updateQcmRecord(captor.capture());
+        assertEquals("scada@10.0.0.1:5025", captor.getAllValues().get(1).getUpdatedBy(),
+                "收尾 update（终库最后一笔）须署名停止者");
     }
 
     // ---------- 缺设备降级运行：missingDevices → failure_reason + SUCCESS 终态 ----------

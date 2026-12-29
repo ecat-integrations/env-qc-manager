@@ -104,8 +104,9 @@
               <div v-else class="no-data">无可评估的窗口{{ verificationWindowHintSuffix }}</div>
             </template>
           </template>
-          <!-- 设备校准系数小表（零点/跨度族）：与报告系数行同源同口径——读详情信封
+          <!-- 设备校准系数小表（零点/跨度族与多仪器零点）：与报告系数行同源同口径——读详情信封
                measurement.data.coefficients（SdkCoefficient：通道/校准前/校准后/modified/unreadableReason），
+               多仪器零点每气通道一行、「通道」列分台，
                值裸显不带单位（展示口径 A 表系数不带单位）、modified=false 校准后两列标「（未修改）」、
                不可读/缺量统一占位「-」（D 表）；信封缺系数（存量行无 measurement）整表占位横杠
                -->
@@ -336,9 +337,6 @@ const TASK_TYPE_TEXTS = {
 /** 质控参数数字编码 → 化学符号（对齐后端 ParameterEnum；新结构 params 里通常已是符号本身） */
 const PARAM_GAS_TEXTS = { 1: 'SO2', 2: 'NO2', 3: 'O3', 4: 'CO', 5: 'PM10', 6: 'PM2.5' };
 
-/** 标气入口旧值归一：历史数据存「跨度检查/测量」，统一映射为气路口径名 */
-const STD_GAS_PORT_TEXTS = { '跨度检查': '跨度口', '测量': '采样口' };
-
 /**
  * 任务参数中文名与展示次序（Object.keys 的插入次序即渲染次序）。
  * 未登记的键一律不展示——防止英文裸键露出；新增 params 键须先在此登记。
@@ -387,7 +385,6 @@ const PARAM_LABELS = {
   recoveryDelaySeconds: '恢复等待',
   multiPointPercents: '校准点位（量程百分比）',
   accuracyPointPercents: '核查点位（量程百分比）',
-  stdGasInPortName: '标气入口（跨度口/采样口）',
   // 跨度漂移溯源四键（execution_log.params，仅跨度族有值时落）：溯源事实对用户可见的承载标签
   zeroRecordId: '配对零点记录 ID',
   zeroResponsePpb: '零点漂移（ppb）',
@@ -501,8 +498,10 @@ const RESULT_FIELD_ORDER = {
   ]
 };
 
-/** 设备校准系数小表适用类型：零点/跨度及各自只检查（audit_span_check 人工核查与 multi 零点无单设备系数快照） */
-const DEVICE_COEFF_TYPES = ['zero_check', 'zero_check_only', 'span_check', 'span_check_only'];
+/** 设备校准系数小表适用类型：零点/跨度族（含各自只检查）与多仪器零点——multi 零点落库即有
+ * 逐台系数快照（measurement 零点族同一装配），每气通道一行、「通道」列分台；
+ * audit_span_check 人工核查无设备系数快照，不入列 */
+const DEVICE_COEFF_TYPES = ['zero_check', 'zero_check_only', 'span_check', 'span_check_only', 'multi_zero_check', 'multi_zero_check_only'];
 
 /** 跨度漂移公式翻译（记录列 driftFormula 完成时冻结；闭域外值原样回显让词汇漂移可见） */
 const DRIFT_FORMULA_TEXTS = {
@@ -1226,8 +1225,6 @@ function formatParamValue(value, key) {
     case 'multiPointPercents':
     case 'accuracyPointPercents':
       return formatPercentList(value);
-    case 'stdGasInPortName':
-      return STD_GAS_PORT_TEXTS[value] || String(value);
     case 'zeroResponseSource':
       return ZERO_RESPONSE_SOURCE_TEXTS[String(value)] || String(value);
     default:

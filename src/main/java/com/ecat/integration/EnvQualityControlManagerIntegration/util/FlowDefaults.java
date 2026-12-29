@@ -20,7 +20,4 @@ public final class FlowDefaults {
 
     /** 跨度核查默认设定浓度（ppb），CO（分析仪侧 mg/m³ 量级）。 */
     public static final float DEFAULT_SPAN_CONCENTRATION_PPB_CO = 40000f;
-
-    /** 默认标气入口名（人工核查任务入参未携带 stdGasInPortName 时使用）。 */
-    public static final String DEFAULT_STD_GAS_IN_PORT_NAME = "跨度口";
 }

@@ -82,18 +82,9 @@
           <span class="qc-audit-unit">ppm</span>
         </el-form-item>
 
-        <!-- 标气入口：跨度口 / 采样口（悬停提示气路说明） -->
-        <el-form-item label="标气入口" prop="stdGasInPortName">
-          <el-radio-group v-model="formData.stdGasInPortName">
-            <el-tooltip
-              v-for="(item, index) in stdGasInPortOptions"
-              :key="index"
-              :content="item.tooltip"
-              placement="top"
-            >
-              <el-radio :value="item.value">{{ item.label }}</el-radio>
-            </el-tooltip>
-          </el-radio-group>
+        <!-- 标气入口固定走分析仪跨度口（5.x 编排器固定跨度口，选择项自 2026-05-14 起无效果已删） -->
+        <el-form-item label="标气入口">
+          <span class="qc-audit-hint">标气请接到分析仪跨度口</span>
         </el-form-item>
 
         <el-form-item>
@@ -161,16 +152,6 @@
           </div>
         </el-col>
 
-        <!-- 标气入口 -->
-        <el-col :xs="24" :sm="12" :md="8">
-          <div class="qc-audit-preview-item">
-            <div class="qc-audit-preview-label">标气入口</div>
-            <div class="qc-audit-preview-value">
-              {{ formData.stdGasInPortName }}
-            </div>
-          </div>
-        </el-col>
-
         <!-- 目标流量 -->
         <el-col :xs="24" :sm="12" :md="8">
           <div class="qc-audit-preview-item">
@@ -215,9 +196,7 @@ const formData = reactive({
   stableWindowSize: 5,
   genGasConc: 0.2,
   /** 与后端 execution_log.params.targetFlowLpm 一致，默认 4 L/min */
-  targetFlowLpm: 4,
-  /** 默认跨度口（与调度任务历史「跨度检查」同义，入库前由后端规范为「跨度口」） */
-  stdGasInPortName: '跨度口'
+  targetFlowLpm: 4
 });
 
 // 表单引用
@@ -225,12 +204,6 @@ const formRef = ref(null);
 
 // 预览卡片引用：确认配置后平滑滚动定位用
 const previewCardRef = ref(null);
-
-// 标气入口选项
-const stdGasInPortOptions = [
-  { label: '跨度口', value: '跨度口', tooltip: '标气经跨度气路通入（原「跨度检查」）' },
-  { label: '采样口', value: '采样口', tooltip: '标气经采样气路通入（原「测量」）' }
-];
 
 // 气体选项
 const gasOptions = ['SO2', 'NO2', 'O3', 'CO'];
@@ -258,9 +231,6 @@ const rules = reactive({
   targetFlowLpm: [
     { required: true, message: '请输入目标流量', trigger: 'blur' },
     { type: 'number', min: 0.1, max: 20, message: '目标流量范围为 0.1～20 L/min', trigger: 'change' }
-  ],
-  stdGasInPortName: [
-    { required: true, message: '请选择标气入口', trigger: 'change' }
   ]
 });
 
@@ -349,6 +319,8 @@ const startCheck = async () => {
           message: '质控检查已成功提交',
           duration: 3000
         });
+        // 受理成功才复位表单并收起预览
+        resetAfterAccepted();
       } else {
         ElMessage({
           type: 'error',
@@ -364,24 +336,25 @@ const startCheck = async () => {
       });
     }
   } catch (error) {
-    // 处理网络错误
+    // 业务拒绝与网络错误分开提示：ruoyi 响应拦截器对两者都已按准确文案弹窗
+    // （拒绝=后端原因、网络异常=后端接口连接异常），页面不再叠加提示——
+    // 此前 catch 一律补弹固定的网络失败文案，操作员会把后端拒绝误判成断网
     console.error('API请求错误:', error);
-    ElMessage({
-      type: 'error',
-      message: '网络请求失败，请检查网络连接',
-      duration: 5000
-    });
   } finally {
-    // 无论成功或失败，强制关闭加载状态
+    // 无论成功或失败，强制关闭加载状态；表单只在受理成功时复位（见 resetAfterAccepted），
+    // 失败保留已填内容，改一个值不必全部重填
     if (loadingInstance) {
       loadingInstance.close();
     }
-    // 无论成功或失败，都重置表单并隐藏预览
-    showPreview.value = false;
-    // 确保formRef存在且已初始化
-    if (formRef.value) {
-      formRef.value.resetFields();
-    }
+  }
+};
+
+// 受理成功后的复位：清空表单字段并收起预览（与手动重置同语义）；失败路径不调用（保留已填内容）
+const resetAfterAccepted = () => {
+  showPreview.value = false;
+  // 确保formRef存在且已初始化
+  if (formRef.value) {
+    formRef.value.resetFields();
   }
 };
 
@@ -448,6 +421,11 @@ onMounted(() => {
 
 .qc-audit-unit {
   margin-left: 8px;
+  color: var(--el-text-color-secondary);
+}
+
+/* 只读提示行（标气接线说明）：与单位后缀同级的次级灰 */
+.qc-audit-hint {
   color: var(--el-text-color-secondary);
 }
 

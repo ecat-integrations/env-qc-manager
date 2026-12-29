@@ -196,6 +196,8 @@ public class GenConversionReport extends ReportGenerator {
         instrumentInfo.put("gas_source_and_no", report.getGasSourceAndNo());
         instrumentInfo.put("gas_source", report.getGasSource());
         instrumentInfo.put("gas_no", report.getGasNo());
+        // 合格/不合格章：页面 ReportD6ConversionCheck.vue 按 qc_stamp 画章，缺键=章消失（5.2.0 行为，5.3.0 装配重构时误删）
+        instrumentInfo.put("qc_stamp", pass ? "pass" : "fail");
         // 标气浓度两键：NO 与 NO₂ 同源同值（受理定格钢瓶快照；档案缺失 _num/_unit 为 null）
         instrumentInfo.put("no_concentration", report.getGasConcentration());
         instrumentInfo.put("no2_concentration", report.getGasConcentration());

@@ -49,11 +49,12 @@ public class QcmCustomServiceImpl implements IQcmCustomService {
      * @param genGasTime 通气时间，单位秒（映射为取数环节最长等待）
      * @param stableWindowSize 稳定条数——最近多少条分钟值波动低于阈值即判稳定
      * @param genGasConc 生成气体浓度，界面 ppm（校验与执行按 ppb=ppm×1000 同式换算）
+     * @param triggerUser 登录用户名（触发人留痕，与计划手动触发同一取法）
      *
      * @return null=已受理；非 null=拒绝/失败原因（原样透给调用方）
      */
     @Override
-    public String executeCustomAuditCheck(String gas, int genGasTime, int stableWindowSize, float genGasConc, String stdGasInPortName, Double targetFlowLpm) {
+    public String executeCustomAuditCheck(String gas, int genGasTime, int stableWindowSize, float genGasConc, Double targetFlowLpm, String triggerUser) {
 
         double flow = targetFlowLpm != null && !targetFlowLpm.isNaN() ? targetFlowLpm : FlowDefaults.DEFAULT_TARGET_FLOW_LPM;
 
@@ -80,23 +81,22 @@ public class QcmCustomServiceImpl implements IQcmCustomService {
         parameters.put("genGasTime", genGasTime);  // 通气时间
         parameters.put("stableWindowSize", stableWindowSize);  // 稳定条数（分钟值口径）
         parameters.put("genGasConc", genGasConc);  // 数据浓度
-        if (stdGasInPortName == null || stdGasInPortName.trim().isEmpty()) {
-            stdGasInPortName = FlowDefaults.DEFAULT_STD_GAS_IN_PORT_NAME;
-        }
-        parameters.put("stdGasInPortName", stdGasInPortName);  // 标气入口
         parameters.put("targetFlowLpm", flow);
+        // 触发人留痕：任务侧取 user 键作 triggerUser（缺省回退 system），进 execution_log.params
+        // 与记录触发人列——此前页面链不传，人工核查一律记 system 查不到操作人（与计划手动触发同取法）
+        parameters.put("user", triggerUser);
 
         // 调用原版的执行任务的代码
         try {
-            log.info("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, stdGasInPortName: {}, targetFlowLpm: {}", gas, genGasTime, stableWindowSize, genGasConc, stdGasInPortName, flow);
+            log.info("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, targetFlowLpm: {}", gas, genGasTime, stableWindowSize, genGasConc, flow);
             IIntegrationTaskManagement envQualityControlCustomTask = (IIntegrationTaskManagement) core.getIntegrationRegistry()
                     .getIntegration("integration-env-qc-manager");
             Task wantedTask = envQualityControlCustomTask.getTaskExecutor().getTask("EnvQualityControlCustomTask");
             wantedTask.execute(parameters);
-            log.info("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, stdGasInPortName: {}, targetFlowLpm: {}, execute success", gas, genGasTime, stableWindowSize, genGasConc, stdGasInPortName, flow);
+            log.info("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, targetFlowLpm: {}, execute success", gas, genGasTime, stableWindowSize, genGasConc, flow);
             return null;
         } catch (RuntimeException e) {
-            log.error("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, stdGasInPortName: {}, targetFlowLpm: {}, execute failed, error: {}", gas, genGasTime, stableWindowSize, genGasConc, stdGasInPortName, flow, e.getMessage());
+            log.error("executeCustomAuditCheck, gas: {}, genGasTime: {}, stableWindowSize: {}, genGasConc: {}, targetFlowLpm: {}, execute failed, error: {}", gas, genGasTime, stableWindowSize, genGasConc, flow, e.getMessage());
             String message = e.getMessage();
             return message == null || message.trim().isEmpty() ? "人工核查任务执行失败" : message;
         }

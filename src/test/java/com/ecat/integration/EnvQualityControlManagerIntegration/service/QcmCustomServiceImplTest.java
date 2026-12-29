@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,7 +42,7 @@ class QcmCustomServiceImplTest {
         EcatCore core = mock(EcatCore.class);
         QcmCustomServiceImpl service = serviceWith(core, null);
 
-        String rejectMessage = service.executeCustomAuditCheck("SO2", 180, 5, 0.2f, null, null);
+        String rejectMessage = service.executeCustomAuditCheck("SO2", 180, 5, 0.2f, null, "zhangsan");
 
         assertNotNull(rejectMessage, "校验不过必须拒绝（旧形态返回布尔成功）");
         assertTrue(rejectMessage.contains("430"), "消息含合规下限（默认窗口 5 → 430 秒）：" + rejectMessage);
@@ -50,7 +51,11 @@ class QcmCustomServiceImplTest {
         verifyNoInteractions(core);
     }
 
-    /** 合法值照常受理（返回 null=无拒绝消息），且映射后的参数进入真实任务链。 */
+    /**
+     * 合法值照常受理（返回 null=无拒绝消息），映射后的参数进入真实任务链；
+     * 登录用户名须一路穿透到编排器触发（此前缺失 → triggerUser 落 system，
+     * 记录列表显示「手动触发 system」查不到操作人）。
+     */
     @Test
     void executeCustomAuditCheck_acceptsLegalValues_throughRealTaskChain() {
         QcmExecutionOrchestrator orchestrator = mock(QcmExecutionOrchestrator.class);
@@ -71,7 +76,7 @@ class QcmCustomServiceImplTest {
         when(registry.getIntegration("integration-ecat-core-ruoyi")).thenReturn(ruoyi);
         when(ruoyi.getSpringBean(QcmExecutionOrchestrator.class)).thenReturn(orchestrator);
 
-        String rejectMessage = service.executeCustomAuditCheck("SO2", 600, 5, 0.2f, null, null);
+        String rejectMessage = service.executeCustomAuditCheck("SO2", 600, 5, 0.2f, null, "zhangsan");
 
         assertNull(rejectMessage, "合法值无拒绝消息（受理）");
         verify(taskExecutor).getTask("EnvQualityControlCustomTask");
@@ -80,7 +85,10 @@ class QcmCustomServiceImplTest {
         assertEquals(600, params.get("genGasTime"));
         assertEquals(5, params.get("stableWindowSize"));
         assertEquals("audit_span_check", params.get("qualityControlType"));
-        verify(orchestrator).triggerExecution(any(), eq(com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource.MANUAL), eq("system"));
+        assertEquals("zhangsan", params.get("user"), "登录用户名须进执行参数（触发人留痕源头）");
+        assertFalse(params.containsKey("stdGasInPortName"),
+                "标气入口选项已删（编排器固定跨度口），执行参数不得再带该键");
+        verify(orchestrator).triggerExecution(any(), eq(com.ecat.integration.EnvQualityControlManagerIntegration.service.dto.TriggerSource.MANUAL), eq("zhangsan"));
     }
 
     /** 装配被测服务；validator 用 Spring 同款无参构造（系统时钟，稳定度规则与部署一致）。 */

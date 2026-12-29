@@ -36,9 +36,6 @@ public class AuditSpanCheckDto {
     @DecimalMin(value = "0", inclusive = false, message = "genGasConc必须大于0")
     private Float genGasConc;
 
-    /** 标气入口名称 */
-    private String stdGasInPortName;
-
     /** 目标流量（L/min，可空） */
     private Double targetFlowLpm;
 }

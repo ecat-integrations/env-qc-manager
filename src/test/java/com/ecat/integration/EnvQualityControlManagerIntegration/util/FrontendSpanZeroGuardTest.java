@@ -39,6 +39,13 @@ class FrontendSpanZeroGuardTest {
                 "记录详情须有设备校准系数小表且读详情信封 measurement.coefficients");
         assertFalse(detail.contains("deviceCoeffs"), "系数小表不得回退直读 device_coeffs 列");
         assertTrue(detail.contains("校准前斜率") && detail.contains("校准后截距"));
+        // 多仪器零点落库即有逐台系数（measurement 零点族同一装配，每气通道一行）——
+        // 适用类型须含 multi 两键；「通道」列是分台依据（每气一台分析仪）
+        assertTrue(Pattern.compile(
+                        "DEVICE_COEFF_TYPES\\s*=\\s*\\[[^\\]]*'multi_zero_check'[^\\]]*'multi_zero_check_only'[^\\]]*\\];")
+                .matcher(detail).find(), "系数小表适用类型须含多仪器零点两形态（multi 零点有逐台系数快照）");
+        assertTrue(Pattern.compile("<el-table-column label=\"通道\" prop=\"channel\"").matcher(detail).find(),
+                "系数小表须有通道列（多气体逐行分台）");
         for (String key : new String[]{"zeroRecordId", "zeroResponsePpb", "zeroResponseMinute", "zeroResponseSource"}) {
             assertTrue(Pattern.compile("(?m)^\\s*" + key + ": '").matcher(detail).find(), "任务参数标签缺: " + key);
         }

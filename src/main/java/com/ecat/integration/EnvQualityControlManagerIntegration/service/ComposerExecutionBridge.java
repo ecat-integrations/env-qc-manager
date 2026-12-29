@@ -110,6 +110,35 @@ final class ComposerExecutionBridge {
     }
 
     /**
+     * 结果两步写（快照先行、终态收尾）：先冻结结果快照（is_pass 等判定列与三子表），后落终态行
+     * （execution_status/execution_log 等）——看到终态的读取方必然同时看得到判定结论，消除
+     * 「已 SUCCESS 而 is_pass 未写」的中间态。快照抛异常时终态照落（行不得卡在执行中），
+     * 异常原样上抛不吞（thenAccept 体内重抛经既有回调链约定进 exceptionally 留因，
+     * exceptionally 体内随 future 链暴露）。
+     * <p>终态行 updated_by 与快照层同一署名规则（停止行=操作者、普通行=系统账号）：新顺序下
+     * 收尾 update 是最后一笔写库，写什么终库就是什么，故显式对齐快照层署名再写，
+     * 保证既有留痕语义（停止者穿透冻结层）不因换序被回写覆盖。</p>
+     */
+    static void freezeSnapshotThenTerminal(QcmExecutionOrchestrator owner, QcmRecord record,
+                                           String resultContentJson, QualityControlTypeEnum qcEnum,
+                                           long flowStartMillis, String terminalActor) {
+        try {
+            owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis, terminalActor);
+        } catch (RuntimeException snapshotEx) {
+            record.setUpdatedBy(terminalActorFor(terminalActor));
+            owner.recordService.updateQcmRecord(record);
+            throw snapshotEx;
+        }
+        record.setUpdatedBy(terminalActorFor(terminalActor));
+        owner.recordService.updateQcmRecord(record);
+    }
+
+    /** 终态行 updated_by 署名（与快照层 ResultSnapshotWriter 同一规则）：停止行=操作者，普通行=系统账号。 */
+    private static String terminalActorFor(String terminalActor) {
+        return terminalActor != null && !terminalActor.isEmpty() ? terminalActor : ResultSnapshotWriter.SNAPSHOT_ACTOR;
+    }
+
+    /**
      * 结果回调：thenAccept/exceptionally 平移自编排器（异常分支不再重抛，回调链约定不变），
      * 批次 N 行逐行落终态。futureRaw/子结果等以 Object + 体内强转形态保留（自编排器内联
      * 时期为 bean 字节码隔离所迫；本类无该约束，保留原形以最小化回归面）。
@@ -176,9 +205,8 @@ final class ComposerExecutionBridge {
                     record.setResultEvaluation(eval != null ? eval : "校准过程异常");
                     record.setEndTime(owner.recordService.resolveTerminalEndTime(record.getId()));
                     record.setExecutionStatus(ExecutionStatusEnum.FAILED.getCode().intValue());
-                    owner.recordService.updateQcmRecord(record);
-                    // 冻结晚于通用 update：停止行必须把操作者穿透进冻结层，否则 updated_by 被覆写回系统账号
-                    owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis,
+                    // 两步写（快照先行、终态收尾）：停止行操作者经 terminalActor 贯通快照层与收尾 update
+                    freezeSnapshotThenTerminal(owner, record, resultContentJson, qcEnum, flowStartMillis,
                             stoppedByOperator ? stopOperator : null);
                     executorMap.remove(record.getId());
                     continue;
@@ -215,8 +243,7 @@ final class ComposerExecutionBridge {
                 record.setExecutionLog(resultContentJson);
                 record.setResultEvaluation(message);
                 record.setExecutionStatus(status.getCode().intValue());
-                owner.recordService.updateQcmRecord(record);
-                owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis, null);
+                freezeSnapshotThenTerminal(owner, record, resultContentJson, qcEnum, flowStartMillis, null);
                 executorMap.remove(record.getId());
             }
         }).exceptionally(ex -> {
@@ -243,9 +270,8 @@ final class ComposerExecutionBridge {
                     record.setResultEvaluation(stopResult.getErrorMessage());
                     record.setEndTime(owner.recordService.resolveTerminalEndTime(record.getId()));
                     record.setExecutionStatus(ExecutionStatusEnum.FAILED.getCode().intValue());
-                    owner.recordService.updateQcmRecord(record);
-                    // 冻结晚于通用 update：停止行把操作者穿透进冻结层（行内留痕矩阵 §7）
-                    owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis, stopOperator);
+                    // 两步写（快照先行、终态收尾）：停止行操作者经 terminalActor 贯通快照层与收尾 update（行内留痕矩阵 §7）
+                    freezeSnapshotThenTerminal(owner, record, resultContentJson, qcEnum, flowStartMillis, stopOperator);
                 }
                 return null;
             }
@@ -265,8 +291,7 @@ final class ComposerExecutionBridge {
                 record.setResultEvaluation(message);
                 record.setEndTime(Instant.now());
                 record.setExecutionStatus(ExecutionStatusEnum.FAILED.getCode().intValue());
-                owner.recordService.updateQcmRecord(record);
-                owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis, null);
+                freezeSnapshotThenTerminal(owner, record, resultContentJson, qcEnum, flowStartMillis, null);
             }
             return null;
         });
@@ -328,8 +353,7 @@ final class ComposerExecutionBridge {
             record.setResultEvaluation(reason != null && !reason.isEmpty() ? reason : "该气线执行出局，无判定数据");
             record.setEndTime(Instant.now());
             record.setExecutionStatus(ExecutionStatusEnum.FAILED.getCode().intValue());
-            owner.recordService.updateQcmRecord(record);
-            owner.freezeSnapshotFromLog(record, stubJson, qcEnum, flowStartMillis, null);
+            freezeSnapshotThenTerminal(owner, record, stubJson, qcEnum, flowStartMillis, null);
             executorMap.remove(record.getId());
             return;
         }
@@ -348,8 +372,7 @@ final class ComposerExecutionBridge {
         record.setExecutionLog(resultContentJson);
         record.setResultEvaluation(message);
         record.setExecutionStatus(ExecutionStatusEnum.SUCCESS.getCode().intValue());
-        owner.recordService.updateQcmRecord(record);
-        owner.freezeSnapshotFromLog(record, resultContentJson, qcEnum, flowStartMillis, null);
+        freezeSnapshotThenTerminal(owner, record, resultContentJson, qcEnum, flowStartMillis, null);
         executorMap.remove(record.getId());
     }
 

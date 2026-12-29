@@ -72,7 +72,6 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
         Set<String> validTaskTypeValues = TaskTypeEnum.getAllTaskTypeCodes();
         Set<String> validParameterValues = ParameterEnum.getAllParameterNameSet();
         Set<String> validQualityControlTypeValues = QualityControlTypeEnum.getAllQualityControlTypeNameSet();
-        Set<String> validStdGasInPortNameValues = new HashSet<>(Arrays.asList("跨度口", "采样口", "跨度检查", "测量"));
 
         ConfigDefinition configDefinition = new ConfigDefinition();
         ConfigItemBuilder builder = new ConfigItemBuilder()
@@ -83,7 +82,6 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
                 .add(new ConfigItem<>("genGasTime", Integer.class, true, null ))
                 .add(new ConfigItem<>("stableWindowSize", Integer.class, false, DEFAULT_STABLE_WINDOW_SIZE))
                 .add(new ConfigItem<>("genGasConc", Float.class, true, null ))
-                .add(new ConfigItem<>("stdGasInPortName", String.class, false, null, new StringEnumValidator(validStdGasInPortNameValues)))
                 .add(new ConfigItem<>("targetFlowLpm", Double.class, false, FlowDefaults.DEFAULT_TARGET_FLOW_LPM));
 
         configDefinition.define(builder);
@@ -195,7 +193,9 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
      * 薄适配层：人工核查页面/调度参数 → 统一触发编排器（G-STRUCT-1）。
      * <p>时长映射进 durationOverrides（见 {@link #durationOverridesOf}）：
      * 分钟均值算法下采样自动进行，旧采样键 readDataCount/readDataSpan 无语义、不再读取——
-     * 存量 quartz 任务经 ruoyi 适配器仍会多传这两键，core 配置校验只校验已定义项，多余键被忽略。</p>
+     * 存量 quartz 任务经 ruoyi 适配器仍会多传这两键，core 配置校验只校验已定义项，多余键被忽略。
+     * 旧键 stdGasInPortName 同此：标气入口选项已删（5.x 编排器固定走跨度口，选项无效果），
+     * 配置项不再声明，旧任务传入即被忽略。</p>
      * <p>浓度换算 ppb=ppm×1000。</p>
      */
     @Override
@@ -210,8 +210,6 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
             int stableWindowSize = parameters.get("stableWindowSize") instanceof Number
                     ? ((Number) parameters.get("stableWindowSize")).intValue() : DEFAULT_STABLE_WINDOW_SIZE;
             float genGasConc = (float) parameters.get("genGasConc");
-            String stdGasInPortName = normalizeStdGasInPort((String) parameters.get("stdGasInPortName"));
-            parameters.put("stdGasInPortName", stdGasInPortName);
             Number flowRateNum = (Number) parameters.get("flowRateLpm");
             if (flowRateNum == null) {
                 flowRateNum = (Number) parameters.get("targetFlowLpm");
@@ -256,20 +254,5 @@ public class EnvQualityControlCustomTask extends Task implements QcResultFormatt
             log.error("task failed " + e.getMessage());
             throw new RuntimeException(e);
         }
-    }
-
-    /** 统一标气入口展示与入库：默认跨度口；兼容历史「跨度检查/测量」调度入参。 */
-    private static String normalizeStdGasInPort(String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return "跨度口";
-        }
-        String s = raw.trim();
-        if ("跨度检查".equals(s)) {
-            return "跨度口";
-        }
-        if ("测量".equals(s)) {
-            return "采样口";
-        }
-        return s;
     }
 }

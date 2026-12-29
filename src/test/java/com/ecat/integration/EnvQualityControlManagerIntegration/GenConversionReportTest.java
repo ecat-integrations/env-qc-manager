@@ -361,6 +361,23 @@ class GenConversionReportTest {
         assertEquals("NO2分析仪", instrumentInfo.get("instrument_name"));
         assertEquals("SN-NO2-001", instrumentInfo.get("instrument_no"));
         assertNotNull(instrumentInfo.get("report_date"));
+        // 合格/不合格章：页面 ReportD6ConversionCheck.vue 按 instrument_info.qc_stamp 画章，
+        // 键缺失=章消失（5.3.0 装配重构回归），两种结论都必须给出
+        assertEquals("pass", instrumentInfo.get("qc_stamp"), "夹具 isPass=true → 合格章");
+    }
+
+    @Test
+    void conversionReport_stamp_marksFailWhenNotPassed() {
+        QcmRecord record = createConversionCheckRecord();
+        record.setIsPass(false);
+        when(mockQualityControlRecordsService.selectQcmRecordByTypeTime(
+                any(Instant.class), any(Instant.class), any(), any(Integer.class)))
+                .thenReturn(Arrays.asList(record));
+
+        List<QcmReport> reports = reportGenerator.generate(startTime, endTime);
+        assertEquals(1, reports.size());
+        Map<String, Object> info = (Map<String, Object>) reports.get(0).getReportData().get("instrument_info");
+        assertEquals("fail", info.get("qc_stamp"), "isPass=false → 不合格章");
     }
 
     @Test

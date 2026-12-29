@@ -55,7 +55,14 @@ function parseDecimal(text) {
  * 商 q = 截断后的高位、余 r = 被舍弃尾段，按 Java RoundingMode 判进位。
  */
 function roundMagnitude(unscaled, scale, decimals, mode, negative, text) {
-  const drop = 10n ** BigInt(scale - decimals);
+  // 除数 10^(scale-decimals) 用循环乘构造、不用 ** 指数：打包链会把 ** 降级为 Math.pow
+  // （对实参 ToNumber），BigInt 实参当场抛 "Cannot convert a BigInt value to a number"，
+  // 整张回放表崩（构建产物实证 Math.pow(10n,BigInt(t-A))）；*= 乘法不被改写，
+  // BigInt 乘法语义与指数结果一致，循环次数=位数差（≤个位数量级）无性能顾虑
+  let drop = 1n;
+  for (let i = scale - decimals; i > 0; i--) {
+    drop *= 10n;
+  }
   const q = unscaled / drop;
   const r = unscaled % drop;
   if (r === 0n) {

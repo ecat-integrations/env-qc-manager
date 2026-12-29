@@ -5,6 +5,7 @@ import com.ecat.integration.EnvCalibrationComposerIntegration.EnvCalibrationComp
 import com.ecat.integration.EnvQualityControlManagerIntegration.controller.dto.AuditSpanCheckDto;
 import com.ecat.integration.EnvQualityControlManagerIntegration.service.IQcmCustomService;
 import com.ruoyi.common.annotation.Log;
+import com.ruoyi.common.core.controller.BaseController;
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.common.enums.BusinessType;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/quality_control/custom")
-public class QcmCustomController {
+public class QcmCustomController extends BaseController {
 
     @Autowired
     private EcatCore core;
@@ -42,11 +43,11 @@ public class QcmCustomController {
     @Log(title = "质控管理", businessType = BusinessType.OTHER)
     @PostMapping("/audit_span_check")
     public AjaxResult executeAuditCheck(@Validated @RequestBody AuditSpanCheckDto queryParams) {
-        // null=受理成功；非 null=拒绝/失败原因原样透出（共享校验器的拒绝同步返回、不落记录）
+        // null=受理成功；非 null=拒绝/失败原因原样透出（共享校验器的拒绝同步返回、不落记录）；
+        // 登录用户名随链下传做触发人留痕（与计划手动触发 runNow(id, getUsername()) 同一取法）
         String rejectMessage = qcmCustomService.executeCustomAuditCheck(
                 queryParams.getGas(), queryParams.getGenGasTime(), queryParams.getStableWindowSize(),
-                queryParams.getGenGasConc(),
-                queryParams.getStdGasInPortName(), queryParams.getTargetFlowLpm());
+                queryParams.getGenGasConc(), queryParams.getTargetFlowLpm(), getUsername());
         if (rejectMessage == null) {
             return AjaxResult.success("", true);
         }

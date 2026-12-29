@@ -58,7 +58,6 @@ public class DtoValidationTest {
     @Test
     public void auditSpanCheck_validDto_passes() {
         AuditSpanCheckDto dto = validAuditDto();
-        dto.setStdGasInPortName("port1");
         dto.setTargetFlowLpm(2.0);
         assertTrue(validator.validate(dto).isEmpty());
     }
